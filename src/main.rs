@@ -1,6 +1,9 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore\n  clockcap gpu offset status <GPU-UUID>\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID>\n  clockcap gpu offset dismiss <GPU-UUID> --confirm";
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod status_json;
+
+const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID>\n  clockcap gpu offset dismiss <GPU-UUID> --confirm";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -32,6 +35,7 @@ fn run_gpu_offset(args: Vec<std::ffi::OsString>) -> ExitCode {
 
     let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
     let result = match args.as_deref() {
+        Some(["status", uuid, "--json"]) => return status_json::print_gpu(gpu_offset::status(uuid)),
         Some(["status", uuid]) => gpu_offset::status(uuid).and_then(format_gpu_status),
         Some(["restore", uuid]) => gpu_offset::restore(uuid).map(|result| match result {
             GpuRestore::NoRecord => "No ClockCap GPU offset recovery record".into(),
@@ -140,6 +144,9 @@ fn run_cpu(action: Option<&str>, args: Vec<std::ffi::OsString>) -> ExitCode {
     use clockcap::cpu_policy::{self, CpuRestore};
 
     let result = match (action, args.as_slice()) {
+        (Some("status"), [flag]) if flag == "--json" => {
+            return status_json::print_cpu(cpu_policy::status());
+        }
         (Some("status"), []) => cpu_policy::status().map(|status| {
             let mut output = format!(
                 "Active power scheme: {}\n{}",

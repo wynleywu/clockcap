@@ -71,6 +71,19 @@ RTX 3090 CLI 实测读回 −50 → −100 → −50 MHz，测试结束后恢复
 
 Rust 库的 `cpu_policy` 和 `gpu_offset` 接口返回结构化的状态、应用与恢复结果。CLI 使用同一套结果渲染文字。
 
+新 GPU 恢复记录按 UUID 保存在当前 Windows 账户的 ClockCap 数据目录。每张卡只查询、恢复和结束自己的记录。旧版单文件记录继续按记录内的 UUID 读取和清理。旧版 CLI 只识别单文件记录。有待恢复设置时，使用创建该记录的版本或更新版本处理。
+
+## 状态 JSON
+
+```powershell
+cargo run -- cpu status --json
+cargo run -- gpu offset status $gpuUuid --json
+```
+
+命令在标准输出返回一个 JSON 对象，`schema_version` 当前为 `1`。CPU 返回活动方案、按频率类别排列的 AC/DC 设置，以及待恢复信息。GPU 返回设备、驱动、按 P0–P15 排列的 MHz 偏移及恢复状态。没有记录时 `recovery` 为 `null`。设备读回失败时错误会写进 JSON；如果仍能显示待恢复记录，命令返回成功，否则退出码为 1。其他运行错误也返回 JSON 和退出码 1。
+
+桌面端可直接使用类型化库接口，状态文案与操作见 [GPU 恢复冲突交互规格](docs/gpu-recovery-ui.md)。
+
 ## 验证
 
 ```powershell

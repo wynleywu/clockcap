@@ -7,7 +7,8 @@ use crate::windows::recovery::{Journal, read_optional, recovery_path};
 
 const MODEL: &str = "NVIDIA GeForce RTX 3090";
 const DRIVER: &str = "610.88";
-const JOURNAL: &str = "gpu-offset-recovery.txt";
+const LEGACY_JOURNAL: &str = "gpu-offset-recovery.txt";
+const LOCK_NAME: &str = "gpu-offset.lock";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct OffsetSnapshot {
@@ -107,7 +108,33 @@ pub enum RecoveryDismissal {
 }
 
 fn journal_path() -> Result<PathBuf, String> {
-    recovery_path(JOURNAL)
+    recovery_path(LEGACY_JOURNAL)
+}
+
+fn device_record_path(legacy: &Path, uuid: &str) -> PathBuf {
+    legacy.with_file_name(format!(
+        "gpu-offset-recovery-{}.txt",
+        uuid.to_ascii_lowercase()
+    ))
+}
+
+fn find_record(legacy: &Path, uuid: &str) -> Result<Option<(PathBuf, RecoveryRecord)>, String> {
+    let device_path = device_record_path(legacy, uuid);
+    let device_record = read_record(&device_path)?;
+    if device_record
+        .as_ref()
+        .is_some_and(|record| !record.uuid.eq_ignore_ascii_case(uuid))
+    {
+        return Err("GPU recovery record does not match its device filename".into());
+    }
+    let legacy_record =
+        read_record(legacy)?.filter(|record| record.uuid.eq_ignore_ascii_case(uuid));
+    match (device_record, legacy_record) {
+        (Some(_), Some(_)) => Err("Two recovery records exist for this GPU; both were kept".into()),
+        (Some(record), None) => Ok(Some((device_path, record))),
+        (None, Some(record)) => Ok(Some((legacy.to_owned(), record))),
+        (None, None) => Ok(None),
+    }
 }
 
 fn validate_uuid(uuid: &str) -> Result<(), String> {
@@ -165,7 +192,7 @@ fn read_record(path: &Path) -> Result<Option<RecoveryRecord>, String> {
 /// Reads the offset state and any pending recovery without writing driver settings.
 pub fn status(uuid: &str) -> Result<GpuStatus, String> {
     validate_uuid(uuid)?;
-    let record = read_record(&journal_path()?)?;
+    let record = find_record(&journal_path()?, uuid)?.map(|(_, record)| record);
     let observation = observe(uuid);
     let recovery = record.map(|record| PendingRecovery {
         state: recovery_state(uuid, &record, observation.as_ref().ok()),
@@ -230,8 +257,9 @@ pub fn apply(uuid: &str, requested: i32) -> Result<GpuApplied, String> {
     if requested >= 0 {
         return Err("GPU offset must be a negative whole number in MHz".into());
     }
-    let journal = Journal::lock(journal_path()?, "gpu-offset.lock")?;
-    if let Some(record) = read_record(&journal.path)? {
+    let legacy = journal_path()?;
+    let journal = Journal::lock(device_record_path(&legacy, uuid), LOCK_NAME)?;
+    if let Some((_, record)) = find_record(&legacy, uuid)? {
         return Err(format!(
             "Restore the pending GPU offset first: clockcap gpu offset restore {}",
             record.uuid
@@ -298,10 +326,12 @@ fn apply_offset(
 /// Restores the exact offset saved before application when the current value is still owned.
 pub fn restore(uuid: &str) -> Result<GpuRestore, String> {
     validate_uuid(uuid)?;
-    let journal = Journal::lock(journal_path()?, "gpu-offset.lock")?;
-    let Some(record) = matching_record(&journal.path, uuid)? else {
+    let legacy = journal_path()?;
+    let mut journal = Journal::lock(device_record_path(&legacy, uuid), LOCK_NAME)?;
+    let Some((path, record)) = find_record(&legacy, uuid)? else {
         return Ok(GpuRestore::NoRecord);
     };
+    journal.path = path;
     let nvml = Nvml::open()?;
     let driver = nvml.driver_version()?;
     if driver != record.driver {
@@ -314,27 +344,22 @@ pub fn restore(uuid: &str) -> Result<GpuRestore, String> {
 /// Ends the matching recovery record without opening NVML or writing hardware.
 pub fn dismiss_recovery(uuid: &str) -> Result<RecoveryDismissal, String> {
     validate_uuid(uuid)?;
-    let journal = Journal::lock(journal_path()?, "gpu-offset.lock")?;
-    dismiss_record(&journal, uuid)
+    let legacy = journal_path()?;
+    let mut journal = Journal::lock(device_record_path(&legacy, uuid), LOCK_NAME)?;
+    dismiss_record(&mut journal, &legacy, uuid)
 }
 
-fn dismiss_record(journal: &Journal, uuid: &str) -> Result<RecoveryDismissal, String> {
-    let Some(record) = matching_record(&journal.path, uuid)? else {
+fn dismiss_record(
+    journal: &mut Journal,
+    legacy: &Path,
+    uuid: &str,
+) -> Result<RecoveryDismissal, String> {
+    let Some((path, record)) = find_record(legacy, uuid)? else {
         return Ok(RecoveryDismissal::NoRecord);
     };
+    journal.path = path;
     journal.clear()?;
     Ok(RecoveryDismissal::Dismissed(record))
-}
-
-fn matching_record(path: &Path, uuid: &str) -> Result<Option<RecoveryRecord>, String> {
-    let record = read_record(path)?;
-    if record
-        .as_ref()
-        .is_some_and(|record| !record.uuid.eq_ignore_ascii_case(uuid))
-    {
-        return Err("The requested GPU does not match the recovery UUID".into());
-    }
-    Ok(record)
 }
 
 fn restore_offset(
@@ -419,7 +444,7 @@ mod tests {
         Journal::lock(
             std::env::temp_dir()
                 .join(format!("clockcap-gpu-{id}"))
-                .join(JOURNAL),
+                .join(LEGACY_JOURNAL),
             "gpu.lock",
         )
         .unwrap()
@@ -474,7 +499,8 @@ mod tests {
     #[test]
     fn driver_reload_conflict_keeps_the_record_until_explicitly_dismissed() {
         let mut gpu = MockGpu::new(-50);
-        let journal = test_journal();
+        let mut journal = test_journal();
+        let legacy = journal.path.clone();
         apply_offset(&mut gpu, &journal, UUID, DRIVER, -100).unwrap();
         gpu.values.fill(0);
         let saved = read_record(&journal.path).unwrap().unwrap();
@@ -489,15 +515,63 @@ mod tests {
         );
         assert!(restore_offset(&mut gpu, &journal, saved.original, saved.requested).is_err());
         let other = "GPU-00000000-0000-0000-0000-000000000002";
-        assert!(dismiss_record(&journal, other).is_err());
+        assert_eq!(
+            dismiss_record(&mut journal, &legacy, other).unwrap(),
+            RecoveryDismissal::NoRecord
+        );
         assert_eq!(read_record(&journal.path).unwrap(), Some(saved));
         assert!(matches!(
-            dismiss_record(&journal, UUID).unwrap(),
+            dismiss_record(&mut journal, &legacy, UUID).unwrap(),
             RecoveryDismissal::Dismissed(_)
         ));
         assert_eq!(gpu.values, [0; PSTATE_COUNT]);
         assert_eq!(gpu.writes, [-100]);
         assert!(read_record(&journal.path).unwrap().is_none());
+        cleanup(journal);
+    }
+
+    #[test]
+    fn device_records_are_isolated_and_legacy_record_stays_readable() {
+        let mut journal = test_journal();
+        let legacy = journal.path.clone();
+        let second = "GPU-00000000-0000-0000-0000-00000000000A";
+        let device_path = device_record_path(&legacy, second);
+        assert_eq!(
+            device_path,
+            device_record_path(&legacy, &second.to_ascii_lowercase())
+        );
+        let legacy_contents = format!("1\n{UUID}\n{DRIVER}\n-50\n-100\n");
+        journal.create(&legacy_contents).unwrap();
+        assert!(find_record(&legacy, second).unwrap().is_none());
+        journal.path = device_path.clone();
+        journal
+            .create(&format!("1\n{second}\n{DRIVER}\n-25\n-75\n"))
+            .unwrap();
+        assert_eq!(find_record(&legacy, UUID).unwrap().unwrap().0, legacy);
+        assert_eq!(
+            find_record(&legacy, second).unwrap().unwrap().0,
+            device_path
+        );
+        assert!(matches!(
+            dismiss_record(&mut journal, &legacy, second).unwrap(),
+            RecoveryDismissal::Dismissed(_)
+        ));
+        assert!(!device_path.exists());
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), legacy_contents);
+        cleanup(journal);
+    }
+
+    #[test]
+    fn refuses_to_choose_between_two_records_for_the_same_device() {
+        let mut journal = test_journal();
+        let legacy = journal.path.clone();
+        let contents = format!("1\n{UUID}\n{DRIVER}\n-50\n-100\n");
+        journal.create(&contents).unwrap();
+        journal.path = device_record_path(&legacy, UUID);
+        journal.create(&contents).unwrap();
+        assert!(dismiss_record(&mut journal, &legacy, UUID).is_err());
+        assert!(journal.path.exists());
+        assert!(legacy.exists());
         cleanup(journal);
     }
 
