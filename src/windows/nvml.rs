@@ -1,0 +1,232 @@
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::mem::{size_of, transmute};
+use std::os::windows::ffi::OsStrExt;
+use std::ptr::null_mut;
+
+type Handle = *mut c_void;
+type Init = unsafe extern "C" fn() -> i32;
+type Shutdown = unsafe extern "C" fn() -> i32;
+type DriverVersion = unsafe extern "C" fn(*mut c_char, u32) -> i32;
+type DeviceByUuid = unsafe extern "C" fn(*const c_char, *mut Handle) -> i32;
+type DeviceName = unsafe extern "C" fn(Handle, *mut c_char, u32) -> i32;
+type ClockOffsets = unsafe extern "C" fn(Handle, *mut ClockOffset) -> i32;
+type ErrorString = unsafe extern "C" fn(i32) -> *const c_char;
+
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+pub(crate) const PSTATE_COUNT: usize = 16;
+const WRITE_PSTATE: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ClockOffset {
+    version: u32,
+    domain: u32,
+    pstate: u32,
+    pub(crate) value: i32,
+    pub(crate) min: i32,
+    pub(crate) max: i32,
+}
+
+impl ClockOffset {
+    const fn graphics(pstate: u32, value: i32) -> Self {
+        Self {
+            version: (1 << 24) | size_of::<Self>() as u32,
+            domain: 0,
+            pstate,
+            value,
+            min: 0,
+            max: 0,
+        }
+    }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Handle;
+    fn GetProcAddress(module: Handle, symbol: *const c_char) -> *const c_void;
+    fn FreeLibrary(module: Handle) -> i32;
+}
+
+struct Library(Handle);
+
+impl Library {
+    fn load() -> Result<Self, String> {
+        let path = super::nvidia::system_directory()?.join("nvml.dll");
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: The full path is a live, nul-terminated UTF-16 buffer. Dependencies
+        // are resolved from the Windows system directory.
+        let handle =
+            unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if handle.is_null() {
+            return Err(format!(
+                "Could not load system NVML: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Self(handle))
+    }
+
+    fn symbol(&self, name: &CStr) -> Result<*const c_void, String> {
+        // SAFETY: The module reference remains live and the symbol name is nul-terminated.
+        let address = unsafe { GetProcAddress(self.0, name.as_ptr()) };
+        if address.is_null() {
+            return Err(format!("NVML does not export {}", name.to_string_lossy()));
+        }
+        Ok(address)
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        // SAFETY: This is the module reference acquired in load().
+        unsafe { FreeLibrary(self.0) };
+    }
+}
+
+pub(crate) struct Nvml {
+    _library: Library,
+    shutdown: Shutdown,
+    driver_version: DriverVersion,
+    device_by_uuid: DeviceByUuid,
+    device_name: DeviceName,
+    read_offsets: ClockOffsets,
+    write_offsets: Option<ClockOffsets>,
+    error_string: ErrorString,
+}
+
+impl Nvml {
+    pub(crate) fn open() -> Result<Self, String> {
+        let library = Library::load()?;
+        // SAFETY: Each function type matches its named NVML C export. The functions
+        // are stored with the module handle and will not escape its lifetime.
+        unsafe {
+            let init: Init = transmute(library.symbol(c"nvmlInit_v2")?);
+            let shutdown: Shutdown = transmute(library.symbol(c"nvmlShutdown")?);
+            let driver_version: DriverVersion =
+                transmute(library.symbol(c"nvmlSystemGetDriverVersion")?);
+            let device_by_uuid: DeviceByUuid =
+                transmute(library.symbol(c"nvmlDeviceGetHandleByUUID")?);
+            let device_name: DeviceName = transmute(library.symbol(c"nvmlDeviceGetName")?);
+            let read_offsets: ClockOffsets =
+                transmute(library.symbol(c"nvmlDeviceGetClockOffsets")?);
+            let write_offsets = library
+                .symbol(c"nvmlDeviceSetClockOffsets")
+                .ok()
+                .map(|address| transmute::<*const c_void, ClockOffsets>(address));
+            let error_string: ErrorString = transmute(library.symbol(c"nvmlErrorString")?);
+            check(error_string, init(), "Initialize NVML")?;
+            Ok(Self {
+                _library: library,
+                shutdown,
+                driver_version,
+                device_by_uuid,
+                device_name,
+                read_offsets,
+                write_offsets,
+                error_string,
+            })
+        }
+    }
+
+    pub(crate) fn driver_version(&self) -> Result<String, String> {
+        self.read_string("Read NVIDIA driver version", |buffer, len| {
+            // SAFETY: read_string provides initialized, appropriately sized storage.
+            unsafe { (self.driver_version)(buffer, len) }
+        })
+    }
+
+    pub(crate) fn device(&self, uuid: &str) -> Result<Device<'_>, String> {
+        let uuid = CString::new(uuid).map_err(|_| "GPU UUID contains a null byte")?;
+        let mut handle = null_mut();
+        // SAFETY: The UUID and output buffer remain live throughout the call.
+        let status = unsafe { (self.device_by_uuid)(uuid.as_ptr(), &mut handle) };
+        check(self.error_string, status, "Open GPU by UUID")?;
+        if handle.is_null() {
+            return Err("NVML did not return a GPU handle".into());
+        }
+        Ok(Device { nvml: self, handle })
+    }
+
+    fn read_string(
+        &self,
+        operation: &str,
+        read: impl FnOnce(*mut c_char, u32) -> i32,
+    ) -> Result<String, String> {
+        let mut bytes = [0u8; 128];
+        let status = read(bytes.as_mut_ptr().cast(), bytes.len() as u32);
+        check(self.error_string, status, operation)?;
+        CStr::from_bytes_until_nul(&bytes)
+            .map_err(|_| format!("{operation}: unterminated string"))?
+            .to_str()
+            .map(str::to_owned)
+            .map_err(|_| format!("{operation}: invalid UTF-8"))
+    }
+}
+
+impl Drop for Nvml {
+    fn drop(&mut self) {
+        // SAFETY: open initialized NVML and the DLL remains loaded until after this call.
+        unsafe { (self.shutdown)() };
+    }
+}
+
+pub(crate) struct Device<'a> {
+    nvml: &'a Nvml,
+    handle: Handle,
+}
+
+impl Device<'_> {
+    pub(crate) fn name(&self) -> Result<String, String> {
+        self.nvml.read_string("Read GPU name", |buffer, len| {
+            // SAFETY: The device is tied to the live NVML session and the buffer
+            // is allocated with the provided byte length.
+            unsafe { (self.nvml.device_name)(self.handle, buffer, len) }
+        })
+    }
+
+    pub(crate) fn offsets(&self) -> Result<[ClockOffset; PSTATE_COUNT], String> {
+        let mut offsets = std::array::from_fn(|index| ClockOffset::graphics(index as u32, 0));
+        for (index, entry) in offsets.iter_mut().enumerate() {
+            // SAFETY: entry is the initialized v1 C struct and the device is live.
+            let status = unsafe { (self.nvml.read_offsets)(self.handle, entry) };
+            check(
+                self.nvml.error_string,
+                status,
+                &format!("Read GRAPHICS offset for P{index}"),
+            )?;
+        }
+        Ok(offsets)
+    }
+
+    pub(crate) fn set_offset(&mut self, value: i32) -> Result<(), String> {
+        let write = self
+            .nvml
+            .write_offsets
+            .ok_or("NVML does not export nvmlDeviceSetClockOffsets")?;
+        let mut entry = ClockOffset::graphics(WRITE_PSTATE, value);
+        // SAFETY: entry is the initialized v1 C struct and the device is live.
+        let status = unsafe { write(self.handle, &mut entry) };
+        check(self.nvml.error_string, status, "Write GRAPHICS offset")
+    }
+}
+
+fn check(error_string: ErrorString, status: i32, operation: &str) -> Result<(), String> {
+    if status == 0 {
+        return Ok(());
+    }
+    // SAFETY: NVML supplies a static nul-terminated description for the error.
+    let message = unsafe {
+        let ptr = error_string(status);
+        if ptr.is_null() {
+            "Unknown NVML error".into()
+        } else {
+            CStr::from_ptr(ptr).to_string_lossy()
+        }
+    };
+    let hint = if status == 4 {
+        "; run apply or restore in an administrator terminal"
+    } else {
+        ""
+    };
+    Err(format!("{operation}: {message} ({status}){hint}"))
+}

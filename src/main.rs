@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore";
+const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore\n  clockcap gpu offset status <GPU-UUID>\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID>";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -10,6 +10,7 @@ fn main() -> ExitCode {
     ) {
         (Some("probe"), None) => run_probe(),
         (Some("cpu"), Some(action)) => run_cpu(action.to_str(), args.collect()),
+        (Some("gpu"), Some(group)) if group == "offset" => run_gpu_offset(args.collect()),
         (None | Some("-h" | "--help"), None) => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -23,6 +24,41 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn run_gpu_offset(args: Vec<std::ffi::OsString>) -> ExitCode {
+    use clockcap::gpu_offset;
+
+    let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+    let result = match args.as_deref() {
+        Some(["status", uuid]) => gpu_offset::status(uuid),
+        Some(["restore", uuid]) => gpu_offset::restore(uuid),
+        Some(["apply", uuid, mhz]) => mhz
+            .parse()
+            .map_err(|_| "Expected a negative whole number in MHz".into())
+            .and_then(|offset| gpu_offset::apply(uuid, offset)),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(output) => {
+            println!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn run_gpu_offset(_: Vec<std::ffi::OsString>) -> ExitCode {
+    eprintln!("GPU offset operations require Windows x64.");
+    ExitCode::FAILURE
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

@@ -1,4 +1,4 @@
-//! Read-only hardware observations for the ClockCap CLI.
+//! Hardware observations and recoverable clock controls for the ClockCap CLI.
 
 use std::ops::RangeInclusive;
 
@@ -7,6 +7,9 @@ mod windows;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod cpu_policy;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod gpu_offset;
 
 #[derive(Debug)]
 pub struct Cpu {

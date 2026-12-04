@@ -1,12 +1,10 @@
 //! CPU policy operations using a recoverable, dedicated Windows power scheme.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
 use std::ops::RangeInclusive;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::windows::power::{Guid, WindowsPower};
+use crate::windows::recovery::{Journal, read_optional};
 
 const CPU_MHZ: RangeInclusive<u32> = 100..=64000;
 
@@ -30,60 +28,13 @@ struct Recovery {
     target_mhz: u32,
 }
 
-struct Journal {
-    path: PathBuf,
-    _lock: File,
-}
-
-impl Journal {
-    fn lock(path: PathBuf) -> Result<Self, String> {
-        let directory = path.parent().ok_or("Recovery path has no parent")?;
-        fs::create_dir_all(directory)
-            .map_err(|e| format!("Could not create data directory: {e}"))?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(directory.join("cpu.lock"))
-            .map_err(|e| format!("Could not lock the CPU recovery record: {e}"))?;
-        Ok(Self { path, _lock: lock })
-    }
-
-    fn create(&self, recovery: Recovery) -> Result<(), String> {
-        let publishing = self.path.with_extension("pending");
-        let mut file = File::create(&publishing)
-            .map_err(|e| format!("Could not prepare CPU recovery record: {e}"))?;
-        writeln!(
-            file,
-            "1\n{}\n{}\n{}",
-            recovery.original, recovery.temporary, recovery.target_mhz
-        )
-        .and_then(|()| file.sync_all())
-        .map_err(|e| format!("Could not persist CPU recovery record: {e}"))?;
-        drop(file);
-        fs::rename(&publishing, &self.path)
-            .map_err(|e| format!("Could not publish CPU recovery record: {e}"))
-    }
-
-    fn clear(&self) -> Result<(), String> {
-        fs::remove_file(&self.path).map_err(|e| format!("Could not clear CPU recovery record: {e}"))
-    }
-}
-
 fn recovery_path() -> Result<PathBuf, String> {
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or("LOCALAPPDATA is unavailable")?;
-    Ok(local.join("ClockCap").join("cpu-recovery.txt"))
+    crate::windows::recovery::recovery_path("cpu-recovery.txt")
 }
 
 fn read_recovery(path: &Path) -> Result<Option<Recovery>, String> {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Could not read CPU recovery record: {error}")),
+    let Some(contents) = read_optional(path)? else {
+        return Ok(None);
     };
     let lines: Vec<_> = contents.lines().collect();
     let ["1", original, temporary, target] = lines.as_slice() else {
@@ -123,7 +74,7 @@ pub fn apply(mhz: u32) -> Result<String, String> {
     if !CPU_MHZ.contains(&mhz) {
         return Err("CPU frequency must be between 100 and 64000 MHz".into());
     }
-    let journal = Journal::lock(recovery_path()?)?;
+    let journal = Journal::lock(recovery_path()?, "cpu.lock")?;
     let limits = apply_policy(&mut WindowsPower, &journal, mhz)?;
     Ok(format!(
         "CPU frequency policy applied and read back. Runtime frequency has not been verified.\n{}",
@@ -157,7 +108,7 @@ fn percentage_limit_mhz(percent: u32, base_mhz: u32) -> Result<u32, String> {
 }
 
 pub fn restore() -> Result<String, String> {
-    let journal = Journal::lock(recovery_path()?)?;
+    let journal = Journal::lock(recovery_path()?, "cpu.lock")?;
     let Some(recovery) = read_recovery(&journal.path)? else {
         return Ok("No ClockCap CPU recovery record".into());
     };
@@ -190,7 +141,10 @@ fn apply_policy(
         temporary,
         target_mhz: mhz,
     };
-    journal.create(recovery)?;
+    journal.create(&format!(
+        "1\n{}\n{}\n{}\n",
+        recovery.original, recovery.temporary, recovery.target_mhz
+    ))?;
 
     let result = (|| {
         power.duplicate(original, temporary)?;
@@ -270,6 +224,7 @@ fn format_limits(limits: Limits) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     struct FakePower {
         active: Guid,
@@ -347,7 +302,7 @@ mod tests {
             Self(std::env::temp_dir().join(format!("clockcap-{}", WindowsPower.new_id().unwrap())))
         }
         fn journal(&self) -> Journal {
-            Journal::lock(self.0.join("recovery.txt")).unwrap()
+            Journal::lock(self.0.join("recovery.txt"), "cpu.lock").unwrap()
         }
     }
 
