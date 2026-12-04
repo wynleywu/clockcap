@@ -39,6 +39,7 @@ namespace ClockCapDesktop
             };
             using (var process = Process.Start(start))
             {
+                if (process == null) throw new InvalidOperationException("无法启动 ClockCap 命令行。");
                 var output = process.StandardOutput.ReadToEndAsync();
                 var errors = process.StandardError.ReadToEndAsync();
                 int timeout = readsOnly ? ReadTimeoutMs : WriteTimeoutMs;

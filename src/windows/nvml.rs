@@ -5,7 +5,6 @@ use std::ptr::null_mut;
 
 type Handle = *mut c_void;
 type Init = unsafe extern "C" fn() -> i32;
-type Shutdown = unsafe extern "C" fn() -> i32;
 type DriverVersion = unsafe extern "C" fn(*mut c_char, u32) -> i32;
 type DeviceCount = unsafe extern "C" fn(*mut u32) -> i32;
 type DeviceByIndex = unsafe extern "C" fn(u32, *mut Handle) -> i32;
@@ -51,7 +50,6 @@ impl ClockOffset {
 unsafe extern "system" {
     fn LoadLibraryExW(path: *const u16, file: Handle, flags: u32) -> Handle;
     fn GetProcAddress(module: Handle, symbol: *const c_char) -> *const c_void;
-    fn FreeLibrary(module: Handle) -> i32;
 }
 
 struct Library(Handle);
@@ -83,16 +81,7 @@ impl Library {
     }
 }
 
-impl Drop for Library {
-    fn drop(&mut self) {
-        // SAFETY: This is the module reference acquired in load().
-        unsafe { FreeLibrary(self.0) };
-    }
-}
-
 pub(crate) struct Nvml {
-    _library: Library,
-    shutdown: Shutdown,
     driver_version: DriverVersion,
     device_count: DeviceCount,
     device_by_index: DeviceByIndex,
@@ -116,7 +105,6 @@ impl Nvml {
         // are stored with the module handle and will not escape its lifetime.
         unsafe {
             let init: Init = transmute(library.symbol(c"nvmlInit_v2")?);
-            let shutdown: Shutdown = transmute(library.symbol(c"nvmlShutdown")?);
             let driver_version: DriverVersion =
                 transmute(library.symbol(c"nvmlSystemGetDriverVersion")?);
             let device_count: DeviceCount = transmute(library.symbol(c"nvmlDeviceGetCount_v2")?);
@@ -136,8 +124,6 @@ impl Nvml {
             let error_string: ErrorString = transmute(library.symbol(c"nvmlErrorString")?);
             check(error_string, init(), "Initialize NVML")?;
             Ok(Self {
-                _library: library,
-                shutdown,
                 driver_version,
                 device_count,
                 device_by_index,
@@ -208,13 +194,6 @@ impl Nvml {
             .to_str()
             .map(str::to_owned)
             .map_err(|_| format!("{operation}: invalid UTF-8"))
-    }
-}
-
-impl Drop for Nvml {
-    fn drop(&mut self) {
-        // SAFETY: open initialized NVML and the DLL remains loaded until after this call.
-        unsafe { (self.shutdown)() };
     }
 }
 

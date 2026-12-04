@@ -17,27 +17,61 @@ namespace ClockCapDesktop
 {
     using Data = Dictionary<string, object>;
 
+    internal static class CrashLog
+    {
+        internal static readonly string File = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ClockCap", "desktop.log");
+
+        internal static void Write(string message)
+        {
+            try
+            {
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(File));
+                System.IO.File.AppendAllText(File, DateTime.Now.ToString("o") + " " + message + Environment.NewLine);
+            }
+            catch { }
+        }
+    }
+
     internal static class Program
     {
+        static Program()
+        {
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+            AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
+                CrashLog.Write("unhandled " + args.ExceptionObject);
+            TaskScheduler.UnobservedTaskException += (sender, args) =>
+            {
+                CrashLog.Write("unobserved " + args.Exception);
+                args.SetObserved();
+            };
+        }
+
         [STAThread]
         private static int Main()
         {
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+            CrashLog.Write("start render=" + RenderOptions.ProcessRenderMode);
             try
             {
                 var app = new Application();
+                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
                 app.DispatcherUnhandledException += (sender, args) =>
                 {
+                    CrashLog.Write("dispatcher " + args.Exception);
                     MessageBox.Show(args.Exception.Message, "ClockCap 发生错误", MessageBoxButton.OK, MessageBoxImage.Error);
                     args.Handled = true;
                 };
                 app.Resources.MergedDictionaries.Add((ResourceDictionary)Load("Theme.xaml"));
                 var window = (Window)Load("MainWindow.xaml");
+                window.Closed += (sender, args) => CrashLog.Write("window closed");
                 new Dashboard(window).Attach();
                 return app.Run(window);
             }
             catch (Exception error)
             {
+                CrashLog.Write("startup " + error);
                 MessageBox.Show(error.Message, "ClockCap 启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
                 return 1;
             }
@@ -112,7 +146,6 @@ namespace ClockCapDesktop
     internal sealed class Dashboard
     {
         private readonly Window window;
-        private readonly DispatcherTimer timer;
         private readonly bool administrator;
         private Snapshot current = new Snapshot();
         private bool busy;
@@ -125,7 +158,6 @@ namespace ClockCapDesktop
             this.window = window;
             using (var identity = WindowsIdentity.GetCurrent())
                 administrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-            timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         }
 
         private T Ui<T>(string name) where T : FrameworkElement { return (T)window.FindName(name); }
@@ -144,12 +176,17 @@ namespace ClockCapDesktop
 
         internal void Attach()
         {
-            window.Loaded += async (sender, args) => { timer.Start(); await Refresh(true); };
-            window.Closed += (sender, args) => { closing = true; timer.Stop(); };
-            timer.Tick += async (sender, args) => await Refresh(false);
+            window.Loaded += async (sender, args) => { CrashLog.Write("loaded"); await Refresh(true); };
+            window.Closed += (sender, args) => { closing = true; };
             Ui<Button>("RefreshButton").Click += async (sender, args) => await Refresh(true);
             Ui<Button>("RecoveryRetry").Click += async (sender, args) => await Refresh(true);
-            Ui<ComboBox>("GpuPicker").SelectionChanged += async (sender, args) => { if (!rendering) await Refresh(true); };
+            Ui<ComboBox>("GpuPicker").SelectionChanged += async (sender, args) => {
+                if (rendering || busy) return;
+                var selected = Selection;
+                string uuid = selected == null ? null : selected.Uuid;
+                if (uuid == current.GpuUuid) return;
+                await Refresh(true);
+            };
             Ui<ComboBox>("CpuMode").SelectionChanged += (sender, args) => Controls();
             foreach (string field in new[] { "CpuTarget", "CpuBase", "GpuTarget", "GpuUuid" })
                 Ui<TextBox>(field).TextChanged += (sender, args) => Controls();
@@ -172,15 +209,18 @@ namespace ClockCapDesktop
             string uuid = requestedGpu ?? (selected == null ? null : selected.Uuid);
             busy = true;
             notice = null;
+            CrashLog.Write("refresh " + (uuid ?? "-"));
             if (manual) Text("StatusLine", "正在读取硬件状态…");
             Controls();
             try
             {
                 current = await Task.Run(() => Snapshot.Query(uuid));
                 if (!closing) Render();
+                CrashLog.Write("refresh done");
             }
             catch (Exception error)
             {
+                CrashLog.Write("refresh error " + error);
                 notice = "刷新失败 · " + error.Message;
                 if (!closing) Text("StatusLine", notice);
             }
