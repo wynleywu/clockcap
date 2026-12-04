@@ -22,6 +22,7 @@ try {
     $compilerArgs = @(
         '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/warnaserror+', "/out:$desktop",
+        "/win32icon:$(Join-Path $PSScriptRoot 'ClockCap.ico')",
         "/reference:$(Join-Path $framework 'WPF/PresentationFramework.dll')",
         "/reference:$(Join-Path $framework 'WPF/PresentationCore.dll')",
         "/reference:$(Join-Path $framework 'WPF/WindowsBase.dll')",
@@ -29,6 +30,7 @@ try {
         "/reference:$(Join-Path $framework 'System.Web.Extensions.dll')",
         "/resource:$(Join-Path $PSScriptRoot 'Theme.xaml'),ClockCap.Theme.xaml",
         "/resource:$(Join-Path $PSScriptRoot 'MainWindow.xaml'),ClockCap.MainWindow.xaml",
+        "/resource:$(Join-Path $PSScriptRoot 'ClockCap.ico'),ClockCap.ClockCap.ico",
         (Join-Path $PSScriptRoot 'Bridge.cs'),
         (Join-Path $PSScriptRoot 'Program.cs')
     )
