@@ -24,7 +24,19 @@ cargo run -- cpu apply 2500
 cargo run -- cpu restore
 ```
 
-配置读回和负载下实际 MHz 分别验证。当前写入与恢复流程经过模拟测试，实机仅验证了只读路径。
+配置读回和负载下的频率单独验证。
+
+### 实机记录
+
+2026-12-04，在 Windows x64 的 Intel Core i9-10900K 上，以同一个持续 CPU 负载比较三个阶段。每个阶段采集四个 1 秒样本，表中为 Windows 性能计数器中位数。
+
+| 阶段 | AC/DC 策略读回 | Processor Frequency | % Processor Performance | CPU 占用 |
+| --- | --- | ---: | ---: | ---: |
+| 原平衡方案 | 无显式上限 | 3696 MHz | 131.98% | 100% |
+| 应用临时方案 | 两类均为 2000 MHz | 1997 MHz | 54.00% | 100% |
+| 恢复原平衡方案 | 无显式上限 | 3696 MHz | 132.00% | 100% |
+
+恢复后原方案 GUID 与设置读回一致，ClockCap 临时方案和恢复记录已清理。此记录覆盖该台式机和本次负载。AC/DC 两项均读回，实机负载在接电状态完成。
 
 ## 验证
 
@@ -33,3 +45,7 @@ cargo fmt --check
 cargo check --all-targets --target x86_64-pc-windows-msvc
 cargo test --target x86_64-pc-windows-msvc
 ```
+
+## 许可证
+
+ClockCap 采用 [Apache License 2.0](LICENSE)。
