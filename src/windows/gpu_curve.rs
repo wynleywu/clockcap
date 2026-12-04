@@ -176,7 +176,9 @@ fn read_driver(pci: &PciInfo) -> Result<Vec<Point>, String> {
     let data = read_buffer(0x2153_7ad4, 3, NVAPI_VF_STATUS_BYTES, mask)?;
     let mut points = Vec::new();
     for (index, slot) in data[NVAPI_VF_STATUS_START..]
-        .chunks_exact(NVAPI_VF_STATUS_STRIDE)
+        .as_chunks::<NVAPI_VF_STATUS_STRIDE>()
+        .0
+        .iter()
         .enumerate()
     {
         if mask[index / 8] & (1 << (index % 8)) == 0 {
@@ -345,7 +347,10 @@ fn decode_afterburner(bytes: &[u8], stride: usize, pci: &PciInfo) -> Result<Vec<
         return Err("Unsupported Afterburner curve layout".into());
     }
     let mut points = Vec::with_capacity(n);
-    for row in entry[MACM_CURVE + 12..MACM_CURVE + 12 + n * 12].chunks_exact(12) {
+    for row in entry[MACM_CURVE + 12..MACM_CURVE + 12 + n * 12]
+        .as_chunks::<12>()
+        .0
+    {
         let uv = word(row, 0).unwrap();
         let base = word(row, 4).unwrap();
         let delta_khz = word(row, 8).unwrap() as i32;
