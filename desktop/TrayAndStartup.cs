@@ -18,7 +18,7 @@ namespace ClockCapDesktop
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "ClockCap", "desktop-settings.json");
 
-        internal bool HideToTray;
+        internal bool HideToTray = true;
 
         internal static DesktopSettings Load()
         {
@@ -28,7 +28,7 @@ namespace ClockCapDesktop
                 if (!File.Exists(FilePath)) return settings;
                 string json = File.ReadAllText(FilePath);
                 var data = new JavaScriptSerializer().Deserialize<Data>(json);
-                if (data != null)
+                if (data != null && data.ContainsKey("hide_to_tray"))
                 {
                     settings.HideToTray = Bridge.Flag(data, "hide_to_tray");
                 }
