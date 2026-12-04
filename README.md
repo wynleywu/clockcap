@@ -11,7 +11,7 @@ ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CP
 
 构建使用 Windows x64 的系统 .NET Framework 编译器及 Rust MSVC 工具链。运行时把 `ClockCap.Desktop.exe` 和 `clockcap.exe` 保持在同一目录。桌面窗口可直接查看 CPU、GPU 和读回状态。RTX 3090 写入需用同一 Windows 账户以管理员身份启动桌面程序。
 
-桌面端支持 CPU MHz 和百分比输入、GPU 负偏移、恢复以及冲突提示。恢复和结束新 GPU 记录时会核对界面显示的记录 ID。已有旧记录可继续使用 CLI 处理。 [设计 token](desktop/DESIGN.md)
+桌面端支持 CPU MHz 和百分比输入、GPU 负偏移、恢复以及冲突提示。CPU 恢复会核对临时电源方案的 GUID；GPU 恢复和结束记录会核对界面显示的记录 ID。NVIDIA 自动探测不可用时，可以粘贴已知的 GPU UUID 查找状态或待恢复记录。 [桌面构建与排障](docs/desktop.md) · [设计 token](desktop/DESIGN.md)
 
 ## 运行
 
@@ -82,7 +82,7 @@ RTX 3090 CLI 实测读回 −50 → −100 → −50 MHz，测试结束后恢复
 
 Rust 库的 `cpu_policy` 和 `gpu_offset` 接口返回结构化的状态、应用与恢复结果。CLI 使用同一套结果渲染文字。
 
-新 GPU 恢复记录按 UUID 保存在当前 Windows 账户的 ClockCap 数据目录。每张卡只查询、恢复和结束自己的记录。旧版单文件记录继续按记录内的 UUID 读取和清理。旧版 CLI 只识别单文件记录。有待恢复设置时，使用创建该记录的版本或更新版本处理。
+新 GPU 恢复记录按 UUID 保存在当前 Windows 账户的 ClockCap 数据目录，并带有用于条件恢复的记录 ID。每张卡只查询、恢复和结束自己的记录。已有的单文件记录仍可通过 CLI 按 UUID 处理。有待恢复设置时，使用创建该记录的版本或更新版本处理。
 
 ## 状态 JSON
 
@@ -101,7 +101,9 @@ cargo run -- probe --json
 ```powershell
 cargo fmt --check
 cargo check --all-targets --target x86_64-pc-windows-msvc
+cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 cargo test --target x86_64-pc-windows-msvc
+.\desktop\build.ps1
 ```
 
 ## 许可证
