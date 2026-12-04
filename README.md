@@ -2,6 +2,17 @@
 
 ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CPU 电源方案限频与恢复，以及已验证 RTX 3090 的整卡图形时钟负偏移。
 
+## Windows 桌面界面
+
+```powershell
+.\desktop\build.ps1
+.\target\desktop\ClockCap.Desktop.exe
+```
+
+构建使用 Windows x64 的系统 .NET Framework 编译器及 Rust MSVC 工具链。运行时把 `ClockCap.Desktop.exe` 和 `clockcap.exe` 保持在同一目录。桌面窗口可直接查看 CPU、GPU 和读回状态。RTX 3090 写入需用同一 Windows 账户以管理员身份启动桌面程序。
+
+桌面端支持 CPU MHz 和百分比输入、GPU 负偏移、恢复以及冲突提示。恢复和结束新 GPU 记录时会核对界面显示的记录 ID。已有旧记录可继续使用 CLI 处理。 [设计 token](desktop/DESIGN.md)
+
 ## 运行
 
 在 Windows x64 上使用 Rust MSVC 工具链。
@@ -78,6 +89,7 @@ Rust 库的 `cpu_policy` 和 `gpu_offset` 接口返回结构化的状态、应�
 ```powershell
 cargo run -- cpu status --json
 cargo run -- gpu offset status $gpuUuid --json
+cargo run -- probe --json
 ```
 
 命令在标准输出返回一个 JSON 对象，`schema_version` 当前为 `1`。CPU 返回活动方案、按频率类别排列的 AC/DC 设置，以及待恢复信息。GPU 返回设备、驱动、按 P0–P15 排列的 MHz 偏移及恢复状态。没有记录时 `recovery` 为 `null`。设备读回失败时错误会写进 JSON；如果仍能显示待恢复记录，命令返回成功，否则退出码为 1。其他运行错误也返回 JSON 和退出码 1。

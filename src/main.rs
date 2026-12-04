@@ -3,7 +3,7 @@ use std::process::ExitCode;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod status_json;
 
-const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID>\n  clockcap gpu offset dismiss <GPU-UUID> --confirm";
+const USAGE: &str = "Usage:\n  clockcap probe [--json]\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID> [--if-record <ID>]\n  clockcap gpu offset dismiss <GPU-UUID> --confirm [--if-record <ID>]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -12,6 +12,10 @@ fn main() -> ExitCode {
         args.next(),
     ) {
         (Some("probe"), None) => run_probe(),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        (Some("probe"), Some(flag)) if flag == "--json" && args.next().is_none() => {
+            status_json::print_probe(clockcap::probe())
+        }
         (Some("cpu"), Some(action)) => run_cpu(action.to_str(), args.collect()),
         (Some("gpu"), Some(group)) if group == "offset" => run_gpu_offset(args.collect()),
         (None | Some("-h" | "--help"), None) => {
@@ -31,19 +35,14 @@ fn main() -> ExitCode {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn run_gpu_offset(args: Vec<std::ffi::OsString>) -> ExitCode {
-    use clockcap::gpu_offset::{self, GpuApplied, GpuRestore, RecoveryDismissal};
+    use clockcap::gpu_offset::{self, GpuApplied};
 
     let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
     let result = match args.as_deref() {
         Some(["status", uuid, "--json"]) => return status_json::print_gpu(gpu_offset::status(uuid)),
         Some(["status", uuid]) => gpu_offset::status(uuid).and_then(format_gpu_status),
-        Some(["restore", uuid]) => gpu_offset::restore(uuid).map(|result| match result {
-            GpuRestore::NoRecord => "No ClockCap GPU offset recovery record".into(),
-            GpuRestore::OriginalAlreadyPresent { mhz } =>
-                format!("Original GPU offset is already present: {mhz} MHz"),
-            GpuRestore::Restored { mhz } =>
-                format!("Restored the original GRAPHICS offset on P0–P15: {mhz} MHz"),
-        }),
+        Some(["restore", uuid]) => gpu_offset::restore(uuid).map(format_gpu_restore),
+        Some(["restore", uuid, "--if-record", id]) => gpu_offset::restore_if_record(uuid, id).map(format_gpu_restore),
         Some(["apply", uuid, mhz]) => mhz
             .parse()
             .map_err(|_| "Expected a negative whole number in MHz".into())
@@ -54,21 +53,41 @@ fn run_gpu_offset(args: Vec<std::ffi::OsString>) -> ExitCode {
                 GpuApplied::Applied { original_mhz, verified_mhz } =>
                     format!("GRAPHICS offset applied and verified on P0–P15: {verified_mhz} MHz\nSaved original offset: {original_mhz} MHz"),
             }),
-        Some(["dismiss", uuid, "--confirm"]) => gpu_offset::dismiss_recovery(uuid).map(|result| {
-            match result {
-                RecoveryDismissal::NoRecord => "No ClockCap GPU offset recovery record".into(),
-                RecoveryDismissal::Dismissed(record) => format!(
-                    "Dismissed recovery for {} ({} -> {} MHz). No GPU settings were changed.",
-                    record.uuid, record.original, record.requested
-                ),
-            }
-        }),
+        Some(["dismiss", uuid, "--confirm"]) => gpu_offset::dismiss_recovery(uuid).map(format_dismissal),
+        Some(["dismiss", uuid, "--confirm", "--if-record", id]) =>
+            gpu_offset::dismiss_recovery_if_record(uuid, id).map(format_dismissal),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
     print_result(result)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn format_dismissal(result: clockcap::gpu_offset::RecoveryDismissal) -> String {
+    use clockcap::gpu_offset::RecoveryDismissal;
+    match result {
+        RecoveryDismissal::NoRecord => "No ClockCap GPU offset recovery record".into(),
+        RecoveryDismissal::Dismissed(record) => format!(
+            "Dismissed recovery for {} ({} -> {} MHz). No GPU settings were changed.",
+            record.uuid, record.original, record.requested
+        ),
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn format_gpu_restore(result: clockcap::gpu_offset::GpuRestore) -> String {
+    use clockcap::gpu_offset::GpuRestore;
+    match result {
+        GpuRestore::NoRecord => "No ClockCap GPU offset recovery record".into(),
+        GpuRestore::OriginalAlreadyPresent { mhz } => {
+            format!("Original GPU offset is already present: {mhz} MHz")
+        }
+        GpuRestore::Restored { mhz } => {
+            format!("Restored the original GRAPHICS offset on P0–P15: {mhz} MHz")
+        }
+    }
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -340,6 +359,7 @@ mod tests {
             observation: Ok(GpuObservation {
                 model: "NVIDIA GeForce RTX 3090".into(),
                 driver: "610.88".into(),
+                offset_write_verified: true,
                 offsets: Ok(OffsetSnapshot {
                     values: [0; 16],
                     minimum: -1000,
@@ -348,6 +368,7 @@ mod tests {
             }),
             recovery: Some(PendingRecovery {
                 record: RecoveryRecord {
+                    id: None,
                     uuid: uuid.into(),
                     driver: "610.88".into(),
                     original: -50,

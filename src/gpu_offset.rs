@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::cpu_policy::PowerBackend;
 use crate::windows::nvml::{Device, Nvml, PSTATE_COUNT};
+use crate::windows::power::{Guid, WindowsPower};
 use crate::windows::recovery::{Journal, read_optional, recovery_path};
 
 const MODEL: &str = "NVIDIA GeForce RTX 3090";
@@ -45,6 +47,7 @@ impl OffsetBackend for Device<'_> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RecoveryRecord {
+    pub id: Option<String>,
     pub uuid: String,
     pub driver: String,
     pub original: i32,
@@ -73,6 +76,7 @@ pub struct PendingRecovery {
 pub struct GpuObservation {
     pub model: String,
     pub driver: String,
+    pub offset_write_verified: bool,
     pub offsets: Result<OffsetSnapshot, String>,
 }
 
@@ -155,7 +159,7 @@ fn validate_uuid(uuid: &str) -> Result<(), String> {
 fn eligible_device<'a>(nvml: &'a Nvml, uuid: &str, driver: &str) -> Result<Device<'a>, String> {
     let device = nvml.device(uuid)?;
     let model = device.name()?;
-    if model != MODEL || driver != DRIVER {
+    if !verified_pair(&model, driver) || !nvml.can_write_offsets() {
         return Err(format!(
             "GPU offset control is not verified for {model}, driver {driver}"
         ));
@@ -163,13 +167,22 @@ fn eligible_device<'a>(nvml: &'a Nvml, uuid: &str, driver: &str) -> Result<Devic
     Ok(device)
 }
 
+fn verified_pair(model: &str, driver: &str) -> bool {
+    model == MODEL && driver == DRIVER
+}
+
 fn read_record(path: &Path) -> Result<Option<RecoveryRecord>, String> {
     let Some(contents) = read_optional(path)? else {
         return Ok(None);
     };
     let lines: Vec<_> = contents.lines().collect();
-    let ["1", uuid, driver, original, requested] = lines.as_slice() else {
-        return Err("GPU offset recovery record has an invalid format".into());
+    let (id, uuid, driver, original, requested) = match lines.as_slice() {
+        ["1", uuid, driver, original, requested] => (None, uuid, driver, original, requested),
+        ["2", uuid, driver, original, requested, id] => {
+            let id: Guid = id.parse().map_err(|_| "Invalid GPU recovery record ID")?;
+            (Some(id.to_string()), uuid, driver, original, requested)
+        }
+        _ => return Err("GPU offset recovery record has an invalid format".into()),
     };
     validate_uuid(uuid)?;
     let original = original
@@ -182,6 +195,7 @@ fn read_record(path: &Path) -> Result<Option<RecoveryRecord>, String> {
         return Err("GPU offset recovery record has invalid values".into());
     }
     Ok(Some(RecoveryRecord {
+        id,
         uuid: (*uuid).into(),
         driver: (*driver).into(),
         original,
@@ -209,9 +223,12 @@ fn observe(uuid: &str) -> Result<GpuObservation, String> {
     let nvml = Nvml::open()?;
     let driver = nvml.driver_version()?;
     let device = nvml.device(uuid)?;
+    let model = device.name()?;
+    let offset_write_verified = verified_pair(&model, &driver) && nvml.can_write_offsets();
     Ok(GpuObservation {
-        model: device.name()?,
+        model,
         driver,
+        offset_write_verified,
         offsets: device.snapshot(),
     })
 }
@@ -230,7 +247,7 @@ fn recovery_state(
     if observation.driver != record.driver {
         return RecoveryState::DriverChanged;
     }
-    if observation.model != MODEL || observation.driver != DRIVER {
+    if !observation.offset_write_verified {
         return RecoveryState::DeviceNotVerified;
     }
     match &observation.offsets {
@@ -294,7 +311,10 @@ fn apply_offset(
     if original == requested {
         return Ok(GpuApplied::AlreadyPresent { mhz: requested });
     }
-    journal.create(&format!("1\n{uuid}\n{driver}\n{original}\n{requested}\n"))?;
+    let id = WindowsPower.new_id()?;
+    journal.create(&format!(
+        "2\n{uuid}\n{driver}\n{original}\n{requested}\n{id}\n"
+    ))?;
     match backend.snapshot() {
         Ok(current) if current.values == snapshot.values => {}
         state => {
@@ -325,10 +345,22 @@ fn apply_offset(
 
 /// Restores the exact offset saved before application when the current value is still owned.
 pub fn restore(uuid: &str) -> Result<GpuRestore, String> {
+    restore_matching(uuid, None)
+}
+
+/// Restores only the record that the caller displayed.
+pub fn restore_if_record(uuid: &str, record_id: &str) -> Result<GpuRestore, String> {
+    let id: Guid = record_id
+        .parse()
+        .map_err(|_| "Invalid GPU recovery record ID")?;
+    restore_matching(uuid, Some(&id.to_string()))
+}
+
+fn restore_matching(uuid: &str, expected_id: Option<&str>) -> Result<GpuRestore, String> {
     validate_uuid(uuid)?;
     let legacy = journal_path()?;
     let mut journal = Journal::lock(device_record_path(&legacy, uuid), LOCK_NAME)?;
-    let Some((path, record)) = find_record(&legacy, uuid)? else {
+    let Some((path, record)) = confirmed_record(&legacy, uuid, expected_id)? else {
         return Ok(GpuRestore::NoRecord);
     };
     journal.path = path;
@@ -343,23 +375,53 @@ pub fn restore(uuid: &str) -> Result<GpuRestore, String> {
 
 /// Ends the matching recovery record without opening NVML or writing hardware.
 pub fn dismiss_recovery(uuid: &str) -> Result<RecoveryDismissal, String> {
+    dismiss(uuid, None)
+}
+
+/// Clears only the record that the caller displayed and confirmed.
+pub fn dismiss_recovery_if_record(
+    uuid: &str,
+    record_id: &str,
+) -> Result<RecoveryDismissal, String> {
+    let id: Guid = record_id
+        .parse()
+        .map_err(|_| "Invalid GPU recovery record ID")?;
+    dismiss(uuid, Some(&id.to_string()))
+}
+
+fn dismiss(uuid: &str, expected_id: Option<&str>) -> Result<RecoveryDismissal, String> {
     validate_uuid(uuid)?;
     let legacy = journal_path()?;
     let mut journal = Journal::lock(device_record_path(&legacy, uuid), LOCK_NAME)?;
-    dismiss_record(&mut journal, &legacy, uuid)
+    dismiss_record(&mut journal, &legacy, uuid, expected_id)
 }
 
 fn dismiss_record(
     journal: &mut Journal,
     legacy: &Path,
     uuid: &str,
+    expected_id: Option<&str>,
 ) -> Result<RecoveryDismissal, String> {
-    let Some((path, record)) = find_record(legacy, uuid)? else {
+    let Some((path, record)) = confirmed_record(legacy, uuid, expected_id)? else {
         return Ok(RecoveryDismissal::NoRecord);
     };
     journal.path = path;
     journal.clear()?;
     Ok(RecoveryDismissal::Dismissed(record))
+}
+
+fn confirmed_record(
+    legacy: &Path,
+    uuid: &str,
+    expected_id: Option<&str>,
+) -> Result<Option<(PathBuf, RecoveryRecord)>, String> {
+    let record = find_record(legacy, uuid)?;
+    if expected_id
+        .is_some_and(|id| record.as_ref().and_then(|(_, record)| record.id.as_deref()) != Some(id))
+    {
+        return Err("GPU recovery record changed; refresh and confirm again".into());
+    }
+    Ok(record)
 }
 
 fn restore_offset(
@@ -507,6 +569,7 @@ mod tests {
         let observation = GpuObservation {
             model: MODEL.into(),
             driver: DRIVER.into(),
+            offset_write_verified: true,
             offsets: gpu.snapshot(),
         };
         assert_eq!(
@@ -516,12 +579,12 @@ mod tests {
         assert!(restore_offset(&mut gpu, &journal, saved.original, saved.requested).is_err());
         let other = "GPU-00000000-0000-0000-0000-000000000002";
         assert_eq!(
-            dismiss_record(&mut journal, &legacy, other).unwrap(),
+            dismiss_record(&mut journal, &legacy, other, None).unwrap(),
             RecoveryDismissal::NoRecord
         );
         assert_eq!(read_record(&journal.path).unwrap(), Some(saved));
         assert!(matches!(
-            dismiss_record(&mut journal, &legacy, UUID).unwrap(),
+            dismiss_record(&mut journal, &legacy, UUID, None).unwrap(),
             RecoveryDismissal::Dismissed(_)
         ));
         assert_eq!(gpu.values, [0; PSTATE_COUNT]);
@@ -553,7 +616,7 @@ mod tests {
             device_path
         );
         assert!(matches!(
-            dismiss_record(&mut journal, &legacy, second).unwrap(),
+            dismiss_record(&mut journal, &legacy, second, None).unwrap(),
             RecoveryDismissal::Dismissed(_)
         ));
         assert!(!device_path.exists());
@@ -569,15 +632,39 @@ mod tests {
         journal.create(&contents).unwrap();
         journal.path = device_record_path(&legacy, UUID);
         journal.create(&contents).unwrap();
-        assert!(dismiss_record(&mut journal, &legacy, UUID).is_err());
+        assert!(dismiss_record(&mut journal, &legacy, UUID, None).is_err());
         assert!(journal.path.exists());
         assert!(legacy.exists());
         cleanup(journal);
     }
 
     #[test]
+    fn stale_confirmation_keeps_replaced_record_even_when_offsets_match() {
+        let mut journal = test_journal();
+        let legacy = journal.path.clone();
+        journal.path = device_record_path(&legacy, UUID);
+        let updated_id = WindowsPower.new_id().unwrap().to_string();
+        journal
+            .create(&format!("2\n{UUID}\n{DRIVER}\n-50\n-100\n{updated_id}\n"))
+            .unwrap();
+        let stale = WindowsPower.new_id().unwrap().to_string();
+        assert!(dismiss_record(&mut journal, &legacy, UUID, Some(&stale)).is_err());
+        assert!(confirmed_record(&legacy, UUID, Some(&stale)).is_err());
+        assert_eq!(
+            read_record(&journal.path).unwrap().unwrap().id.as_deref(),
+            Some(updated_id.as_str())
+        );
+        assert!(matches!(
+            dismiss_record(&mut journal, &legacy, UUID, Some(&updated_id)).unwrap(),
+            RecoveryDismissal::Dismissed(_)
+        ));
+        cleanup(journal);
+    }
+
+    #[test]
     fn classifies_driver_version_changes_and_missing_readback() {
         let saved = RecoveryRecord {
+            id: None,
             uuid: UUID.into(),
             driver: DRIVER.into(),
             original: -50,
@@ -586,6 +673,7 @@ mod tests {
         let mut observation = GpuObservation {
             model: MODEL.into(),
             driver: "611.00".into(),
+            offset_write_verified: true,
             offsets: Err("unavailable".into()),
         };
         assert_eq!(

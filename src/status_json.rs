@@ -1,11 +1,42 @@
 use std::fmt::Write;
 use std::process::ExitCode;
 
+use clockcap::ProbeReport;
 use clockcap::cpu_policy::CpuStatus;
 use clockcap::gpu_offset::{GpuStatus, RecoveryState};
 
 const CPU: &str = "cpu_status";
 const GPU: &str = "gpu_offset_status";
+
+pub(super) fn print_probe(report: ProbeReport) -> ExitCode {
+    let cpu = nullable(report.cpu.as_ref().ok().map(|cpu| format!(
+        "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"sampled_logical_processors\":{}}}",
+        nullable(cpu.name.as_deref().map(quote)), cpu.reported_mhz.start(), cpu.reported_mhz.end(),
+        cpu.sampled_logical_processors
+    )));
+    let cpu_error = nullable(report.cpu.as_ref().err().map(|error| quote(error)));
+    let adapters = report
+        .windows_display_adapters
+        .iter()
+        .map(|name| quote(name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let nvidia =
+        nullable(report.nvidia_gpus.as_ref().ok().map(|gpus| {
+            let entries = gpus.iter().map(|gpu| format!(
+            "{{\"name\":{},\"uuid\":{},\"driver\":{},\"core_mhz\":{},\"memory_mhz\":{}}}",
+            quote(&gpu.name), quote(&gpu.uuid), quote(&gpu.driver_version),
+            nullable(gpu.core_mhz.map(|mhz| mhz.to_string())),
+            nullable(gpu.memory_mhz.map(|mhz| mhz.to_string()))
+        )).collect::<Vec<_>>().join(",");
+            format!("[{entries}]")
+        }));
+    let gpu_error = nullable(report.nvidia_gpus.as_ref().err().map(|error| quote(error)));
+    println!(
+        "{{\"schema_version\":1,\"kind\":\"probe\",\"ok\":true,\"cpu\":{cpu},\"cpu_error\":{cpu_error},\"display_adapters\":[{adapters}],\"nvidia_gpus\":{nvidia},\"nvidia_error\":{gpu_error}}}"
+    );
+    ExitCode::SUCCESS
+}
 
 pub(super) fn print_cpu(status: Result<CpuStatus, String>) -> ExitCode {
     let status = match status {
@@ -87,9 +118,9 @@ fn gpu_json(status: &GpuStatus, ok: bool) -> String {
         }));
         let error = nullable(gpu.offsets.as_ref().err().map(|error| quote(error)));
         format!(
-            "{{\"model\":{},\"driver\":{},\"offsets\":{offsets},\"offset_error\":{error}}}",
+            "{{\"model\":{},\"driver\":{},\"offset_write_verified\":{},\"offsets\":{offsets},\"offset_error\":{error}}}",
             quote(&gpu.model),
-            quote(&gpu.driver)
+            quote(&gpu.driver), gpu.offset_write_verified
         )
     }));
     let error = nullable(status.observation.as_ref().err().map(|error| quote(error)));
@@ -97,13 +128,14 @@ fn gpu_json(status: &GpuStatus, ok: bool) -> String {
         format!(
             concat!(
                 "{{\"uuid\":{},\"driver\":{},\"original_mhz\":{},",
-                "\"requested_mhz\":{},\"state\":{}}}"
+                "\"requested_mhz\":{},\"state\":{},\"id\":{}}}"
             ),
             quote(&pending.record.uuid),
             quote(&pending.record.driver),
             pending.record.original,
             pending.record.requested,
-            quote(recovery_state(&pending.state))
+            quote(recovery_state(&pending.state)),
+            nullable(pending.record.id.as_deref().map(quote))
         )
     }));
     format!(
@@ -172,6 +204,7 @@ mod tests {
             observation: Err("device unavailable".into()),
             recovery: Some(PendingRecovery {
                 record: RecoveryRecord {
+                    id: None,
                     uuid: "GPU-test".into(),
                     driver: "610.88".into(),
                     original: -50,

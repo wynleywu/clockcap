@@ -1,0 +1,386 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Security.Principal;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
+using System.Windows.Threading;
+
+namespace ClockCapDesktop
+{
+    using Data = Dictionary<string, object>;
+
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main()
+        {
+            try
+            {
+                var app = new Application();
+                app.Resources.MergedDictionaries.Add((ResourceDictionary)Load("Theme.xaml"));
+                var window = (Window)Load("MainWindow.xaml");
+                new Dashboard(window).Attach();
+                return app.Run(window);
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(error.Message, "ClockCap 启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                return 1;
+            }
+        }
+
+        internal static object Load(string name)
+        {
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ClockCap." + name))
+            {
+                if (stream == null) throw new InvalidOperationException("界面资源缺失：" + name);
+                return XamlReader.Load(stream);
+            }
+        }
+    }
+
+    internal sealed class GpuChoice
+    {
+        internal string Uuid;
+        internal string Name;
+        public string Label { get { return Name + " · " + Uuid.Substring(Uuid.Length - 8); } }
+    }
+
+    internal sealed class Snapshot
+    {
+        internal Data Probe;
+        internal Data Cpu;
+        internal Data Gpu;
+        internal string GpuUuid;
+        internal string ProbeError;
+        internal string CpuError;
+        internal string GpuError;
+
+        private static Data Read(string args, string kind, out string error)
+        {
+            try { error = null; return Bridge.Read(args, kind); }
+            catch (Exception failure) { error = failure.Message; return null; }
+        }
+
+        internal static Snapshot Query(string selected)
+        {
+            var snapshot = new Snapshot();
+            snapshot.Probe = Read("probe --json", "probe", out snapshot.ProbeError);
+            snapshot.Cpu = Read("cpu status --json", "cpu_status", out snapshot.CpuError);
+            if (!Bridge.IsUuid(selected))
+                selected = Bridge.Array(snapshot.Probe, "nvidia_gpus")
+                    .Select(entry => Bridge.Text(entry as Data, "uuid")).FirstOrDefault(Bridge.IsUuid);
+            snapshot.GpuUuid = selected;
+            if (Bridge.IsUuid(selected))
+                snapshot.Gpu = Read("gpu offset status " + selected + " --json", "gpu_offset_status", out snapshot.GpuError);
+            return snapshot;
+        }
+    }
+
+    internal sealed class Dashboard
+    {
+        private readonly Window window;
+        private readonly DispatcherTimer timer;
+        private readonly bool administrator;
+        private Snapshot current = new Snapshot();
+        private bool busy;
+        private bool rendering;
+        private bool closing;
+        private string notice;
+
+        internal Dashboard(Window window)
+        {
+            this.window = window;
+            using (var identity = WindowsIdentity.GetCurrent())
+                administrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+            timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        }
+
+        private T Ui<T>(string name) where T : FrameworkElement { return (T)window.FindName(name); }
+        private void Text(string name, string text) { Ui<TextBlock>(name).Text = text; }
+        private void Visible(string name, bool visible) { Ui<FrameworkElement>(name).Visibility = visible ? Visibility.Visible : Visibility.Collapsed; }
+        private void Enabled(string name, bool value) { Ui<FrameworkElement>(name).IsEnabled = value; }
+        private GpuChoice Selection { get { return Ui<ComboBox>("GpuPicker").SelectedItem as GpuChoice; } }
+        private Data Pending { get { return Bridge.Object(current.Gpu, "recovery"); } }
+        private string RecoveryState { get { return Bridge.Text(Pending, "state"); } }
+        private string RecordId { get { return Bridge.Text(Pending, "id"); } }
+        private bool ReadyToRestore { get { return RecoveryState == "ready_to_restore" || RecoveryState == "original_already_present"; } }
+        private bool CpuPending { get { return Bridge.Object(current.Cpu, "recovery") != null; } }
+
+        internal void Attach()
+        {
+            window.Loaded += async (sender, args) => { timer.Start(); await Refresh(true); };
+            window.Closed += (sender, args) => { closing = true; timer.Stop(); };
+            timer.Tick += async (sender, args) => await Refresh(false);
+            Ui<Button>("RefreshButton").Click += async (sender, args) => await Refresh(true);
+            Ui<Button>("RecoveryRetry").Click += async (sender, args) => await Refresh(true);
+            Ui<ComboBox>("GpuPicker").SelectionChanged += async (sender, args) => { if (!rendering) await Refresh(true); };
+            Ui<ComboBox>("CpuMode").SelectionChanged += (sender, args) => Controls();
+            foreach (string field in new[] { "CpuTarget", "CpuBase", "GpuTarget" })
+                Ui<TextBox>(field).TextChanged += (sender, args) => Controls();
+            Ui<Button>("CpuApply").Click += async (sender, args) => await ApplyCpu();
+            Ui<Button>("CpuRestore").Click += async (sender, args) => await Execute("cpu restore", null,
+                report => report.Cpu != null && Bridge.Object(report.Cpu, "recovery") == null,
+                "CPU 电源方案恢复操作已完成。");
+            Ui<Button>("GpuApply").Click += async (sender, args) => await ApplyGpu();
+            Ui<Button>("GpuRestore").Click += async (sender, args) => await RestoreGpu();
+            Ui<Button>("GpuDismiss").Click += async (sender, args) => await DismissGpu();
+        }
+
+        private async Task Refresh(bool manual)
+        {
+            if (busy || closing) return;
+            var selected = Selection;
+            busy = true;
+            notice = null;
+            if (manual) Text("StatusLine", "正在读取硬件状态…");
+            Controls();
+            try
+            {
+                current = await Task.Run(() => Snapshot.Query(selected == null ? null : selected.Uuid));
+                if (!closing) Render();
+            }
+            finally
+            {
+                busy = false;
+                if (!closing) Controls();
+            }
+        }
+
+        private void Render()
+        {
+            rendering = true;
+            try
+            {
+                var previous = Selection;
+                var choices = Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
+                    .Where(entry => Bridge.IsUuid(Bridge.Text(entry, "uuid")))
+                    .Select(entry => new GpuChoice { Uuid = Bridge.Text(entry, "uuid"), Name = Bridge.Text(entry, "name") ?? "NVIDIA GPU" }).ToList();
+                if (previous != null && choices.All(choice => choice.Uuid != previous.Uuid)) choices.Add(previous);
+                var picker = Ui<ComboBox>("GpuPicker");
+                var old = picker.ItemsSource as IEnumerable<GpuChoice>;
+                if (old == null || !old.Select(choice => choice.Uuid).SequenceEqual(choices.Select(choice => choice.Uuid)))
+                    picker.ItemsSource = choices;
+                picker.SelectedItem = ((IEnumerable<GpuChoice>)picker.ItemsSource).FirstOrDefault(choice => choice.Uuid == current.GpuUuid);
+
+                var cpu = Bridge.Object(current.Probe, "cpu");
+                Text("CpuName", Bridge.Text(cpu, "name") ?? "CPU");
+                Text("CpuReading", Range(Bridge.Number(cpu, "minimum_mhz"), Bridge.Number(cpu, "maximum_mhz")));
+                var limits = Bridge.Array(current.Cpu, "frequency_classes");
+                Text("CpuPolicy", current.CpuError != null ? "无法读取电源方案。" :
+                    String.Join("  ·  ", limits.Select((row, i) => row as Data == null ? "类别 " + i + " 不可用"
+                        : "类别 " + i + " · AC " + Cap(Bridge.Number(row as Data, "ac_mhz"))
+                            + " / DC " + Cap(Bridge.Number(row as Data, "dc_mhz"))))
+                    + (CpuPending ? "\n当前账户有待恢复的电源方案。" : ""));
+
+                var measured = Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
+                    .FirstOrDefault(entry => Bridge.Text(entry, "uuid") == current.GpuUuid);
+                Text("GpuReading", MHz(Bridge.Number(measured, "core_mhz")));
+                var observation = Bridge.Object(current.Gpu, "observation");
+                var gpuError = current.GpuError ?? Bridge.Text(current.Gpu, "observation_error") ?? Bridge.Text(observation, "offset_error");
+                Text("GpuPolicy", Selection == null ? "未发现可查询的 NVIDIA 显卡。" :
+                    "驱动 " + (Bridge.Text(observation, "driver") ?? Bridge.Text(measured, "driver") ?? "—")
+                    + "  ·  当前偏移 " + OffsetText(current.Gpu) + (gpuError == null ? "" : "\n偏移读回不可用。"));
+                RenderRecovery();
+                string readFailure = current.ProbeError ?? current.CpuError ?? gpuError;
+                Text("StatusLine", notice ?? (readFailure != null ? "部分状态读取失败 · " + readFailure :
+                    "已读取硬件状态 · " + DateTime.Now.ToString("HH:mm:ss")));
+            }
+            finally { rendering = false; }
+        }
+
+        private static string MHz(int? value) { return value.HasValue ? Bridge.Number(value.Value) + " MHz" : "—"; }
+        private static string Cap(int? value) { return value == 0 ? "未设上限" : MHz(value); }
+        private static string Range(int? min, int? max)
+        {
+            return !min.HasValue || min == max ? MHz(max) : Bridge.Number(min.Value) + "–" + MHz(max);
+        }
+        private static object[] Offsets(Data gpu) {
+            return Bridge.Array(Bridge.Object(Bridge.Object(gpu, "observation"), "offsets"), "pstate_mhz");
+        }
+        private static bool Uniform(Data gpu, int expected)
+        {
+            var values = Offsets(gpu);
+            return values.Length == 16 && values.All(value => (value as int?) == expected);
+        }
+        private static string OffsetText(Data gpu)
+        {
+            var values = Offsets(gpu);
+            if (values.Length == 0) return "暂无法读取";
+            if (values.All(value => Object.Equals(value, values[0]))) return MHz(values[0] as int?);
+            return "各 P-state 数值不同";
+        }
+
+        private void RenderRecovery()
+        {
+            var record = Pending;
+            Visible("RecoveryPanel", record != null);
+            if (record == null) return;
+            string state = RecoveryState;
+            string title, reason;
+            switch (state)
+            {
+                case "ready_to_restore": title = "可以恢复原偏移"; reason = "当前读回值与上次应用值一致。"; break;
+                case "original_already_present": title = "原偏移已在设备上"; reason = "可以完成恢复并清理记录。"; break;
+                case "driver_changed": title = "驱动版本已变化，暂停恢复";
+                    reason = "记录版本 " + Bridge.Text(record, "driver") + " · 当前版本 " + (Bridge.Text(Bridge.Object(current.Gpu, "observation"), "driver") ?? "未知"); break;
+                case "offset_changed": title = "偏移已变化，暂停恢复"; reason = "当前设置与保存的原值和上次应用值均不同。"; break;
+                case "readback_unavailable": title = "暂无法确认当前偏移";
+                    reason = Bridge.Text(current.Gpu, "observation_error") ?? Bridge.Text(Bridge.Object(current.Gpu, "observation"), "offset_error") ?? "请重新检测。"; break;
+                case "original_outside_range": title = "原偏移超出当前范围"; reason = "当前驱动无法按记录恢复原值。"; break;
+                default: title = "当前设备暂无法恢复"; reason = "该设备和驱动组合没有通过恢复验证。"; break;
+            }
+            if (!Bridge.IsRecord(RecordId)) reason += " 旧版记录需通过 ClockCap CLI 处理。";
+            Text("RecoveryTitle", title);
+            Text("RecoveryDevice", (Selection == null ? "GPU" : Selection.Name) + " · " + Bridge.Text(record, "uuid"));
+            Text("RecoveryOriginal", MHz(Bridge.Number(record, "original_mhz")));
+            Text("RecoveryRequested", MHz(Bridge.Number(record, "requested_mhz")));
+            Text("RecoveryCurrent", OffsetText(current.Gpu));
+            Text("RecoveryReason", reason);
+            Ui<TextBlock>("RecoveryTitle").Foreground = (System.Windows.Media.Brush)window.FindResource(ReadyToRestore ? "Ink" : "Alert");
+            Ui<Border>("RecoveryPanel").Background = (System.Windows.Media.Brush)window.FindResource(ReadyToRestore ? "Surface" : "AlertSurface");
+            var values = Offsets(current.Gpu);
+            Visible("RecoveryDetails", values.Length > 0 && values.Any(value => !Object.Equals(value, values[0])));
+            Text("RecoveryPstates", String.Join("  ·  ", values.Select((value, i) => "P" + i + " " + MHz(value as int?))));
+            Ui<Button>("GpuRestore").Content = state == "original_already_present" ? "完成恢复" : "恢复原偏移";
+            Visible("GpuRestore", ReadyToRestore);
+        }
+
+        private bool ReadNumber(string name, out int value)
+        {
+            return Int32.TryParse(Ui<TextBox>(name).Text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+        }
+
+        private bool CpuRequest(out int cap, out string arguments)
+        {
+            cap = 0;
+            arguments = null;
+            int input;
+            if (!ReadNumber("CpuTarget", out input)) return false;
+            if (Ui<ComboBox>("CpuMode").SelectedIndex != 1)
+            {
+                if (input < 100 || input > 64000) return false;
+                cap = input; arguments = "cpu apply " + Bridge.Number(input); return true;
+            }
+            int reference;
+            if (input < 1 || input > 100 || !ReadNumber("CpuBase", out reference) || reference < 100 || reference > 64000) return false;
+            cap = input * reference / 100;
+            if (cap < 100) return false;
+            arguments = "cpu apply " + Bridge.Number(input) + "% --base-mhz " + Bridge.Number(reference);
+            return true;
+        }
+
+        private bool GpuRequest(out int offset)
+        {
+            Data range = Bridge.Object(Bridge.Object(current.Gpu, "observation"), "offsets");
+            return ReadNumber("GpuTarget", out offset) && offset < 0
+                && offset >= (Bridge.Number(range, "minimum_mhz") ?? 0)
+                && offset <= (Bridge.Number(range, "maximum_mhz") ?? 0);
+        }
+
+        private void Controls()
+        {
+            if (closing) return;
+            bool percent = Ui<ComboBox>("CpuMode").SelectedIndex == 1;
+            Visible("BaseRow", percent);
+            int target; string arguments;
+            bool cpuInput = CpuRequest(out target, out arguments);
+            Text("CpuPreview", cpuInput ? "将请求 " + MHz(target) + " 上限" :
+                (percent ? "输入 1–100 和参考 MHz" : "输入 100–64000 MHz"));
+            var choice = Selection;
+            bool sameGpu = choice != null && choice.Uuid == current.GpuUuid;
+            bool verified = Bridge.Flag(Bridge.Object(current.Gpu, "observation"), "offset_write_verified");
+            object[] offsets = Offsets(current.Gpu);
+            bool uniform = offsets.Length == 16 && offsets.All(value => Object.Equals(value, offsets[0]));
+            bool gpuInput = GpuRequest(out target);
+            Text("GpuPreview", !verified ? "当前设备或驱动的写入能力尚未验证" :
+                !administrator ? "GPU 写入需以管理员身份启动 ClockCap" :
+                !uniform ? "当前 P-state 偏移不一致或不可读取" :
+                !gpuInput ? "输入驱动范围内的负整数" : "实际核心频率随负载变化");
+            Enabled("RefreshButton", !busy);
+            Enabled("GpuPicker", !busy);
+            Enabled("CpuApply", !busy && current.Cpu != null && !CpuPending && cpuInput);
+            Enabled("CpuRestore", !busy && CpuPending);
+            Enabled("GpuApply", !busy && administrator && sameGpu && verified && uniform && gpuInput && Pending == null);
+            Enabled("GpuRestore", !busy && sameGpu && ReadyToRestore && Bridge.IsRecord(RecordId)
+                && (administrator || RecoveryState == "original_already_present"));
+            Enabled("GpuDismiss", !busy && sameGpu && Pending != null && Bridge.IsRecord(RecordId));
+            Enabled("RecoveryRetry", !busy);
+        }
+
+        private async Task ApplyCpu()
+        {
+            int target; string arguments;
+            if (!CpuRequest(out target, out arguments)) return;
+            await Execute(arguments, null, report => {
+                var recovery = Bridge.Object(report.Cpu, "recovery");
+                var limits = Bridge.Array(report.Cpu, "frequency_classes").OfType<Data>().ToArray();
+                return Bridge.Flag(recovery, "clockcap_scheme_active") && Bridge.Number(recovery, "requested_mhz") == target
+                    && limits.Length > 0 && limits.All(row => Bridge.Number(row, "ac_mhz") == target && Bridge.Number(row, "dc_mhz") == target);
+            }, "已确认 CPU 配置上限 " + MHz(target) + "。");
+        }
+
+        private async Task ApplyGpu()
+        {
+            GpuChoice choice = Selection; int target;
+            if (choice == null || !GpuRequest(out target)) return;
+            await Execute("gpu offset apply " + choice.Uuid + " " + Bridge.Number(target), choice.Uuid,
+                report => Uniform(report.Gpu, target), "已确认 GPU 图形时钟偏移 " + MHz(target) + "。");
+        }
+
+        private async Task RestoreGpu()
+        {
+            GpuChoice choice = Selection; string record = RecordId; int? original = Bridge.Number(Pending, "original_mhz");
+            if (choice == null || !Bridge.IsRecord(record) || !original.HasValue || !ReadyToRestore) return;
+            await Execute("gpu offset restore " + choice.Uuid + " --if-record " + record, choice.Uuid,
+                report => Uniform(report.Gpu, original.Value) && Bridge.Object(report.Gpu, "recovery") == null,
+                "已恢复 GPU 原偏移 " + MHz(original) + "。");
+        }
+
+        private async Task DismissGpu()
+        {
+            GpuChoice choice = Selection; Data recovery = Pending; string record = RecordId;
+            if (choice == null || recovery == null || !Bridge.IsRecord(record)) return;
+            string details = choice.Label + "\n原值 " + MHz(Bridge.Number(recovery, "original_mhz"))
+                + "\n上次应用 " + MHz(Bridge.Number(recovery, "requested_mhz")) + "\n当前 " + OffsetText(current.Gpu)
+                + "\n\n结束后会清除这张显卡的恢复记录，保留显卡当前设置。";
+            if (MessageBox.Show(window, details, "结束 GPU 恢复", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            await Execute("gpu offset dismiss " + choice.Uuid + " --confirm --if-record " + record, choice.Uuid,
+                report => report.Gpu != null && Bridge.Object(report.Gpu, "recovery") == null, "已结束恢复，保留当前偏移。");
+        }
+
+        private async Task Execute(string arguments, string uuid, Func<Snapshot, bool> verified, string success)
+        {
+            if (busy || closing) return;
+            var selected = Selection;
+            string targetGpu = uuid ?? (selected == null ? null : selected.Uuid);
+            busy = true;
+            Text("StatusLine", "正在执行操作并重新读取状态…");
+            Controls();
+            try
+            {
+                string error = await Task.Run(() => {
+                    try { Bridge.Run(arguments, false); return null; }
+                    catch (Exception failure) { return failure.Message; }
+                });
+                if (closing) return;
+                current = await Task.Run(() => Snapshot.Query(targetGpu));
+                notice = error != null ? "操作未完成 · " + error :
+                    (verified(current) ? success : "命令已完成，当前读回尚无法确认预期结果。");
+                if (!closing) Render();
+            }
+            finally
+            {
+                busy = false;
+                if (!closing) Controls();
+            }
+        }
+    }
+}

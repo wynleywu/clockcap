@@ -95,6 +95,10 @@ pub(crate) struct Nvml {
 }
 
 impl Nvml {
+    pub(crate) fn can_write_offsets(&self) -> bool {
+        self.write_offsets.is_some()
+    }
+
     pub(crate) fn open() -> Result<Self, String> {
         let library = Library::load()?;
         // SAFETY: Each function type matches its named NVML C export. The functions
