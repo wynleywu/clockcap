@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status\n  clockcap cpu apply <MHz>\n  clockcap cpu restore";
+const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -35,8 +35,19 @@ fn run_cpu(action: Option<&str>, args: Vec<std::ffi::OsString>) -> ExitCode {
         (Some("apply"), [mhz]) => mhz
             .to_str()
             .and_then(|value| value.parse().ok())
-            .ok_or_else(|| "Expected a whole number in MHz".into())
+            .ok_or_else(|| "Expected a whole number in MHz, or <percent>% --base-mhz <MHz>".into())
             .and_then(cpu_policy::apply),
+        (Some("apply"), [percent, flag, base]) if flag == "--base-mhz" => {
+            let percent = percent
+                .to_str()
+                .and_then(|value| value.strip_suffix('%'))
+                .and_then(|value| value.parse().ok());
+            let base = base.to_str().and_then(|value| value.parse().ok());
+            match (percent, base) {
+                (Some(percent), Some(base)) => cpu_policy::apply_percent(percent, base),
+                _ => Err("Expected <percent>% --base-mhz <MHz>, both as whole numbers".into()),
+            }
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

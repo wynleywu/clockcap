@@ -2,10 +2,13 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
+use std::ops::RangeInclusive;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::windows::power::{Guid, WindowsPower};
+
+const CPU_MHZ: RangeInclusive<u32> = 100..=64000;
 
 pub(crate) type Limits = [Option<[u32; 2]>; 2];
 
@@ -91,7 +94,7 @@ fn read_recovery(path: &Path) -> Result<Option<Recovery>, String> {
         temporary: temporary.parse()?,
         target_mhz: target.parse().map_err(|_| "Invalid recovery target")?,
     };
-    if recovery.original == recovery.temporary || !(100..=64000).contains(&recovery.target_mhz) {
+    if recovery.original == recovery.temporary || !CPU_MHZ.contains(&recovery.target_mhz) {
         return Err("CPU recovery record has invalid values".into());
     }
     Ok(Some(recovery))
@@ -117,7 +120,7 @@ pub fn status() -> Result<String, String> {
 }
 
 pub fn apply(mhz: u32) -> Result<String, String> {
-    if !(100..=64000).contains(&mhz) {
+    if !CPU_MHZ.contains(&mhz) {
         return Err("CPU frequency must be between 100 and 64000 MHz".into());
     }
     let journal = Journal::lock(recovery_path()?)?;
@@ -126,6 +129,31 @@ pub fn apply(mhz: u32) -> Result<String, String> {
         "CPU frequency policy applied and read back. Runtime frequency has not been verified.\n{}",
         format_limits(limits)
     ))
+}
+
+/// Applies a percentage of an explicit reference frequency as an integer MHz cap.
+pub fn apply_percent(percent: u32, base_mhz: u32) -> Result<String, String> {
+    let target_mhz = percentage_limit_mhz(percent, base_mhz)?;
+    let result = apply(target_mhz)?;
+    Ok(format!(
+        "{percent}% of {base_mhz} MHz -> {target_mhz} MHz\n{result}"
+    ))
+}
+
+fn percentage_limit_mhz(percent: u32, base_mhz: u32) -> Result<u32, String> {
+    if !(1..=100).contains(&percent) {
+        return Err("CPU percentage must be between 1 and 100".into());
+    }
+    if !CPU_MHZ.contains(&base_mhz) {
+        return Err("Reference frequency must be between 100 and 64000 MHz".into());
+    }
+    let target_mhz = base_mhz * percent / 100;
+    if !CPU_MHZ.contains(&target_mhz) {
+        return Err(
+            "Calculated CPU limit is below 100 MHz; choose a higher percentage or reference".into(),
+        );
+    }
+    Ok(target_mhz)
 }
 
 pub fn restore() -> Result<String, String> {
@@ -335,9 +363,10 @@ mod tests {
         let mut power = FakePower::new();
         {
             let journal = directory.journal();
+            let target_mhz = percentage_limit_mhz(70, 3700).unwrap();
             assert_eq!(
-                apply_policy(&mut power, &journal, 2500).unwrap(),
-                [Some([2500, 2500]), None]
+                apply_policy(&mut power, &journal, target_mhz).unwrap(),
+                [Some([2590, 2590]), None]
             );
             assert_eq!(power.active, power.temporary);
             assert!(apply_policy(&mut power, &journal, 1800).is_err());
@@ -348,6 +377,20 @@ mod tests {
         assert_eq!(power.active, power.original);
         assert!(power.copied.is_none());
         assert!(read_recovery(&journal.path).unwrap().is_none());
+    }
+
+    #[test]
+    fn computes_a_cap_without_exceeding_the_requested_fraction() {
+        assert_eq!(percentage_limit_mhz(70, 3696).unwrap(), 2587);
+        assert_eq!(percentage_limit_mhz(100, 64000).unwrap(), 64000);
+        assert_eq!(percentage_limit_mhz(1, 10000).unwrap(), 100);
+    }
+
+    #[test]
+    fn rejects_percentages_and_frequencies_outside_the_supported_range() {
+        for (percent, base) in [(0, 3700), (101, 3700), (50, 99), (100, u32::MAX), (1, 3700)] {
+            assert!(percentage_limit_mhz(percent, base).is_err());
+        }
     }
 
     #[test]

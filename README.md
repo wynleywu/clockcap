@@ -24,6 +24,15 @@ cargo run -- cpu apply 2500
 cargo run -- cpu restore
 ```
 
+百分比形式需要显式提供参考频率。以下示例把 3700 MHz 的 70% 换算为 2590 MHz，再走同一套应用、读回与恢复流程。
+
+```powershell
+cargo run -- cpu apply '70%' --base-mhz 3700
+cargo run -- cpu restore
+```
+
+百分比接受 1–100 的整数，结果向下取整到 MHz。参考值和计算结果须在 100–64000 MHz 范围内。100% 仍会设置为参考频率，恢复原方案使用 `cpu restore`。
+
 配置读回和负载下的频率单独验证。
 
 ### 实机记录
@@ -37,6 +46,10 @@ cargo run -- cpu restore
 | 恢复原平衡方案 | 无显式上限 | 3696 MHz | 132.00% | 100% |
 
 恢复后原方案 GUID 与设置读回一致，ClockCap 临时方案和恢复记录已清理。此记录覆盖该台式机和本次负载。AC/DC 两项均读回，实机负载在接电状态完成。
+
+## RTX 3090 的 GPU 调节接口
+
+在驱动 610.88 的 RTX 3090 上，NVML 的 `nvmlDeviceGetClockOffsets` 可读回 P0、P2、P8 图形时钟偏移，实测均为 0 MHz，驱动返回的偏移范围均为 −1000 至 +1000 MHz。DLL 导出了对应的写入函数，写入及还原仍需实测。偏移作用于性能状态的时钟曲线。硬上限功能仍缺少已确认的锁频上下限读回接口，因此 ClockCap 的 GPU 入口保持只读。 [NVML 查询](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) · [NVML 控制](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html)
 
 ## 验证
 
