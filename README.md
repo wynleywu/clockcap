@@ -61,7 +61,15 @@ cargo run -- gpu offset restore $gpuUuid
 
 偏移适用于整卡的图形时钟曲线，实际负载频率由驱动动态调节。首版开放 RTX 3090、Windows x64、驱动 610.88，应用时要求 P0–P15 的现有偏移一致，并在写入前记录原值。恢复只在驱动与设备吻合且当前偏移仍为本次写入值时写回原值。如果外部调校工具已经更改偏移，恢复记录会保留。在同一次调节期间请关闭其他显卡调校工具。
 
+有待恢复记录时，`gpu offset status` 显示保存的原值、请求值、当前可读偏移和恢复状态。如果驱动重载后显卡已进入另一状态，且确认要保留当前硬件设置，可执行以下命令结束对应 UUID 的恢复记录。该命令仅清理记录并保留当前硬件设置，即使 NVML 无法读取设备也可使用。
+
+```powershell
+cargo run -- gpu offset dismiss $gpuUuid --confirm
+```
+
 RTX 3090 CLI 实测读回 −50 → −100 → −50 MHz，测试结束后恢复到原本的 0 MHz。硬上限与偏移的状态分别见 [GPU 兼容表](docs/gpu-compatibility.md)。
+
+Rust 库的 `cpu_policy` 和 `gpu_offset` 接口返回结构化的状态、应用与恢复结果。CLI 使用同一套结果渲染文字。
 
 ## 验证
 

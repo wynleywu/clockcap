@@ -9,27 +9,28 @@ const MODEL: &str = "NVIDIA GeForce RTX 3090";
 const DRIVER: &str = "610.88";
 const JOURNAL: &str = "gpu-offset-recovery.txt";
 
-struct Snapshot {
-    values: [i32; PSTATE_COUNT],
-    minimum: i32,
-    maximum: i32,
+#[derive(Debug, PartialEq, Eq)]
+pub struct OffsetSnapshot {
+    pub values: [i32; PSTATE_COUNT],
+    pub minimum: i32,
+    pub maximum: i32,
 }
 
-impl Snapshot {
+impl OffsetSnapshot {
     fn accepts(&self, value: i32) -> bool {
         (self.minimum..=self.maximum).contains(&value)
     }
 }
 
 trait OffsetBackend {
-    fn snapshot(&self) -> Result<Snapshot, String>;
+    fn snapshot(&self) -> Result<OffsetSnapshot, String>;
     fn write(&mut self, value: i32) -> Result<(), String>;
 }
 
 impl OffsetBackend for Device<'_> {
-    fn snapshot(&self) -> Result<Snapshot, String> {
+    fn snapshot(&self) -> Result<OffsetSnapshot, String> {
         let offsets = self.offsets()?;
-        Ok(Snapshot {
+        Ok(OffsetSnapshot {
             minimum: offsets.iter().map(|entry| entry.min).max().unwrap(),
             maximum: offsets.iter().map(|entry| entry.max).min().unwrap(),
             values: offsets.map(|entry| entry.value),
@@ -41,11 +42,68 @@ impl OffsetBackend for Device<'_> {
     }
 }
 
-struct Recovery {
-    uuid: String,
-    driver: String,
-    original: i32,
-    requested: i32,
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecoveryRecord {
+    pub uuid: String,
+    pub driver: String,
+    pub original: i32,
+    pub requested: i32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecoveryState {
+    DifferentDevice,
+    DriverChanged,
+    ReadbackUnavailable,
+    DeviceNotVerified,
+    OriginalAlreadyPresent,
+    OffsetChanged,
+    OriginalOutsideRange,
+    ReadyToRestore,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingRecovery {
+    pub record: RecoveryRecord,
+    pub state: RecoveryState,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GpuObservation {
+    pub model: String,
+    pub driver: String,
+    pub offsets: Result<OffsetSnapshot, String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GpuStatus {
+    pub uuid: String,
+    pub observation: Result<GpuObservation, String>,
+    pub recovery: Option<PendingRecovery>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GpuApplied {
+    AlreadyPresent {
+        mhz: i32,
+    },
+    Applied {
+        original_mhz: i32,
+        verified_mhz: i32,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GpuRestore {
+    NoRecord,
+    OriginalAlreadyPresent { mhz: i32 },
+    Restored { mhz: i32 },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecoveryDismissal {
+    NoRecord,
+    Dismissed(RecoveryRecord),
 }
 
 fn journal_path() -> Result<PathBuf, String> {
@@ -78,7 +136,7 @@ fn eligible_device<'a>(nvml: &'a Nvml, uuid: &str, driver: &str) -> Result<Devic
     Ok(device)
 }
 
-fn read_record(path: &Path) -> Result<Option<Recovery>, String> {
+fn read_record(path: &Path) -> Result<Option<RecoveryRecord>, String> {
     let Some(contents) = read_optional(path)? else {
         return Ok(None);
     };
@@ -96,7 +154,7 @@ fn read_record(path: &Path) -> Result<Option<Recovery>, String> {
     if driver.is_empty() || requested >= 0 || original == requested {
         return Err("GPU offset recovery record has invalid values".into());
     }
-    Ok(Some(Recovery {
+    Ok(Some(RecoveryRecord {
         uuid: (*uuid).into(),
         driver: (*driver).into(),
         original,
@@ -105,33 +163,69 @@ fn read_record(path: &Path) -> Result<Option<Recovery>, String> {
 }
 
 /// Reads the offset state and any pending recovery without writing driver settings.
-pub fn status(uuid: &str) -> Result<String, String> {
+pub fn status(uuid: &str) -> Result<GpuStatus, String> {
     validate_uuid(uuid)?;
+    let record = read_record(&journal_path()?)?;
+    let observation = observe(uuid);
+    let recovery = record.map(|record| PendingRecovery {
+        state: recovery_state(uuid, &record, observation.as_ref().ok()),
+        record,
+    });
+    Ok(GpuStatus {
+        uuid: uuid.into(),
+        observation,
+        recovery,
+    })
+}
+
+fn observe(uuid: &str) -> Result<GpuObservation, String> {
     let nvml = Nvml::open()?;
     let driver = nvml.driver_version()?;
-    let device = eligible_device(&nvml, uuid, &driver)?;
-    let snapshot = device.snapshot()?;
-    let values = snapshot.values;
-    let report = if values == [values[0]; PSTATE_COUNT] {
-        format!("GRAPHICS offset P0–P15: {} MHz", values[0])
-    } else {
-        format!("GRAPHICS offsets P0–P15 (MHz): {values:?}")
-    };
-    let mut output = format!(
-        "{MODEL} (driver {driver})\n{report}\nDriver offset range: {} to {} MHz",
-        snapshot.minimum, snapshot.maximum
-    );
-    if let Some(recovery) = read_record(&journal_path()?)? {
-        output.push_str(&format!(
-            "\nPending recovery for {} ({} -> {} MHz)",
-            recovery.uuid, recovery.original, recovery.requested
-        ));
+    let device = nvml.device(uuid)?;
+    Ok(GpuObservation {
+        model: device.name()?,
+        driver,
+        offsets: device.snapshot(),
+    })
+}
+
+fn recovery_state(
+    uuid: &str,
+    record: &RecoveryRecord,
+    observation: Option<&GpuObservation>,
+) -> RecoveryState {
+    if !record.uuid.eq_ignore_ascii_case(uuid) {
+        return RecoveryState::DifferentDevice;
     }
-    Ok(output)
+    let Some(observation) = observation else {
+        return RecoveryState::ReadbackUnavailable;
+    };
+    if observation.driver != record.driver {
+        return RecoveryState::DriverChanged;
+    }
+    if observation.model != MODEL || observation.driver != DRIVER {
+        return RecoveryState::DeviceNotVerified;
+    }
+    match &observation.offsets {
+        Ok(current) => offset_state(current, record.original, record.requested),
+        Err(_) => RecoveryState::ReadbackUnavailable,
+    }
+}
+
+fn offset_state(current: &OffsetSnapshot, original: i32, requested: i32) -> RecoveryState {
+    if current.values == [original; PSTATE_COUNT] {
+        RecoveryState::OriginalAlreadyPresent
+    } else if current.values != [requested; PSTATE_COUNT] {
+        RecoveryState::OffsetChanged
+    } else if !current.accepts(original) {
+        RecoveryState::OriginalOutsideRange
+    } else {
+        RecoveryState::ReadyToRestore
+    }
 }
 
 /// Applies a negative curve offset after saving its original uniform value.
-pub fn apply(uuid: &str, requested: i32) -> Result<String, String> {
+pub fn apply(uuid: &str, requested: i32) -> Result<GpuApplied, String> {
     validate_uuid(uuid)?;
     if requested >= 0 {
         return Err("GPU offset must be a negative whole number in MHz".into());
@@ -155,7 +249,7 @@ fn apply_offset(
     uuid: &str,
     driver: &str,
     requested: i32,
-) -> Result<String, String> {
+) -> Result<GpuApplied, String> {
     let snapshot = backend.snapshot()?;
     let original = snapshot.values[0];
     if snapshot.values != [original; PSTATE_COUNT] {
@@ -170,9 +264,7 @@ fn apply_offset(
         ));
     }
     if original == requested {
-        return Ok(format!(
-            "GRAPHICS offset already reads {requested} MHz across P0–P15"
-        ));
+        return Ok(GpuApplied::AlreadyPresent { mhz: requested });
     }
     journal.create(&format!("1\n{uuid}\n{driver}\n{original}\n{requested}\n"))?;
     match backend.snapshot() {
@@ -197,21 +289,19 @@ fn apply_offset(
             Err(restore) => Err(format!("{error}; recovery remains pending: {restore}")),
         };
     }
-    Ok(format!(
-        "GRAPHICS offset applied and verified on P0–P15: {requested} MHz\nSaved original offset: {original} MHz"
-    ))
+    Ok(GpuApplied::Applied {
+        original_mhz: original,
+        verified_mhz: requested,
+    })
 }
 
 /// Restores the exact offset saved before application when the current value is still owned.
-pub fn restore(uuid: &str) -> Result<String, String> {
+pub fn restore(uuid: &str) -> Result<GpuRestore, String> {
     validate_uuid(uuid)?;
     let journal = Journal::lock(journal_path()?, "gpu-offset.lock")?;
-    let Some(record) = read_record(&journal.path)? else {
-        return Ok("No ClockCap GPU offset recovery record".into());
+    let Some(record) = matching_record(&journal.path, uuid)? else {
+        return Ok(GpuRestore::NoRecord);
     };
-    if !record.uuid.eq_ignore_ascii_case(uuid) {
-        return Err("The requested GPU does not match the recovery UUID".into());
-    }
     let nvml = Nvml::open()?;
     let driver = nvml.driver_version()?;
     if driver != record.driver {
@@ -221,24 +311,55 @@ pub fn restore(uuid: &str) -> Result<String, String> {
     restore_offset(&mut device, &journal, record.original, record.requested)
 }
 
+/// Ends the matching recovery record without opening NVML or writing hardware.
+pub fn dismiss_recovery(uuid: &str) -> Result<RecoveryDismissal, String> {
+    validate_uuid(uuid)?;
+    let journal = Journal::lock(journal_path()?, "gpu-offset.lock")?;
+    dismiss_record(&journal, uuid)
+}
+
+fn dismiss_record(journal: &Journal, uuid: &str) -> Result<RecoveryDismissal, String> {
+    let Some(record) = matching_record(&journal.path, uuid)? else {
+        return Ok(RecoveryDismissal::NoRecord);
+    };
+    journal.clear()?;
+    Ok(RecoveryDismissal::Dismissed(record))
+}
+
+fn matching_record(path: &Path, uuid: &str) -> Result<Option<RecoveryRecord>, String> {
+    let record = read_record(path)?;
+    if record
+        .as_ref()
+        .is_some_and(|record| !record.uuid.eq_ignore_ascii_case(uuid))
+    {
+        return Err("The requested GPU does not match the recovery UUID".into());
+    }
+    Ok(record)
+}
+
 fn restore_offset(
     backend: &mut impl OffsetBackend,
     journal: &Journal,
     original: i32,
     requested: i32,
-) -> Result<String, String> {
+) -> Result<GpuRestore, String> {
     let current = backend.snapshot()?;
-    if current.values == [original; PSTATE_COUNT] {
-        journal.clear()?;
-        return Ok(format!(
-            "Original GPU offset is already present: {original} MHz"
-        ));
-    }
-    if current.values != [requested; PSTATE_COUNT] {
-        return Err("The GPU offset changed outside ClockCap; the recovery record was kept".into());
-    }
-    if !current.accepts(original) {
-        return Err("The saved GPU offset is outside the current driver range".into());
+    match offset_state(&current, original, requested) {
+        RecoveryState::OriginalAlreadyPresent => {
+            journal.clear()?;
+            return Ok(GpuRestore::OriginalAlreadyPresent { mhz: original });
+        }
+        RecoveryState::OffsetChanged => {
+            return Err(
+                "Current GPU offsets differ from both saved values; the recovery record was kept"
+                    .into(),
+            );
+        }
+        RecoveryState::OriginalOutsideRange => {
+            return Err("The saved GPU offset is outside the current driver range".into());
+        }
+        RecoveryState::ReadyToRestore => {}
+        _ => unreachable!("offset_state only compares the observed offsets"),
     }
     backend.write(original)?;
     if backend.snapshot()?.values != [original; PSTATE_COUNT] {
@@ -247,9 +368,7 @@ fn restore_offset(
         );
     }
     journal.clear()?;
-    Ok(format!(
-        "Restored the original GRAPHICS offset on P0–P15: {original} MHz"
-    ))
+    Ok(GpuRestore::Restored { mhz: original })
 }
 
 #[cfg(test)]
@@ -277,8 +396,8 @@ mod tests {
     }
 
     impl OffsetBackend for MockGpu {
-        fn snapshot(&self) -> Result<Snapshot, String> {
-            Ok(Snapshot {
+        fn snapshot(&self) -> Result<OffsetSnapshot, String> {
+            Ok(OffsetSnapshot {
                 values: self.values,
                 minimum: -1000,
                 maximum: 1000,
@@ -350,6 +469,70 @@ mod tests {
         assert_eq!(gpu.writes, [-100]);
         assert!(read_record(&journal.path).unwrap().is_some());
         cleanup(journal);
+    }
+
+    #[test]
+    fn driver_reload_conflict_keeps_the_record_until_explicitly_dismissed() {
+        let mut gpu = MockGpu::new(-50);
+        let journal = test_journal();
+        apply_offset(&mut gpu, &journal, UUID, DRIVER, -100).unwrap();
+        gpu.values.fill(0);
+        let saved = read_record(&journal.path).unwrap().unwrap();
+        let observation = GpuObservation {
+            model: MODEL.into(),
+            driver: DRIVER.into(),
+            offsets: gpu.snapshot(),
+        };
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::OffsetChanged
+        );
+        assert!(restore_offset(&mut gpu, &journal, saved.original, saved.requested).is_err());
+        let other = "GPU-00000000-0000-0000-0000-000000000002";
+        assert!(dismiss_record(&journal, other).is_err());
+        assert_eq!(read_record(&journal.path).unwrap(), Some(saved));
+        assert!(matches!(
+            dismiss_record(&journal, UUID).unwrap(),
+            RecoveryDismissal::Dismissed(_)
+        ));
+        assert_eq!(gpu.values, [0; PSTATE_COUNT]);
+        assert_eq!(gpu.writes, [-100]);
+        assert!(read_record(&journal.path).unwrap().is_none());
+        cleanup(journal);
+    }
+
+    #[test]
+    fn classifies_driver_version_changes_and_missing_readback() {
+        let saved = RecoveryRecord {
+            uuid: UUID.into(),
+            driver: DRIVER.into(),
+            original: -50,
+            requested: -100,
+        };
+        let mut observation = GpuObservation {
+            model: MODEL.into(),
+            driver: "611.00".into(),
+            offsets: Err("unavailable".into()),
+        };
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::DriverChanged
+        );
+        observation.driver = DRIVER.into();
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::ReadbackUnavailable
+        );
+        observation.offsets = MockGpu::new(-100).snapshot();
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::ReadyToRestore
+        );
+        observation.offsets = MockGpu::new(-50).snapshot();
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::OriginalAlreadyPresent
+        );
     }
 
     #[test]

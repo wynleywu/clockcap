@@ -10,6 +10,47 @@ const CPU_MHZ: RangeInclusive<u32> = 100..=64000;
 
 pub(crate) type Limits = [Option<[u32; 2]>; 2];
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct FrequencyClassLimit {
+    pub ac_mhz: u32,
+    pub dc_mhz: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CpuRecoveryStatus {
+    pub original_scheme: String,
+    pub clockcap_scheme: String,
+    pub requested_mhz: u32,
+    pub clockcap_scheme_active: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CpuStatus {
+    pub active_scheme: String,
+    pub limits: [Option<FrequencyClassLimit>; 2],
+    pub recovery: Option<CpuRecoveryStatus>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PercentageRequest {
+    pub percent: u32,
+    pub base_mhz: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CpuApplied {
+    pub requested_mhz: u32,
+    pub percentage: Option<PercentageRequest>,
+    pub verified_limits: [Option<FrequencyClassLimit>; 2],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CpuRestore {
+    NoRecord,
+    OriginalSchemeRestored,
+    CurrentSchemeKept,
+}
+
 pub(crate) trait PowerBackend {
     fn new_id(&self) -> Result<Guid, String>;
     fn active(&self) -> Result<Guid, String>;
@@ -51,44 +92,42 @@ fn read_recovery(path: &Path) -> Result<Option<Recovery>, String> {
     Ok(Some(recovery))
 }
 
-pub fn status() -> Result<String, String> {
+pub fn status() -> Result<CpuStatus, String> {
     let power = WindowsPower;
     let active = power.active()?;
     let limits = power.read_limits(active)?;
-    let mut result = format!("Active power scheme: {active}\n{}", format_limits(limits));
-    if let Some(recovery) = read_recovery(&recovery_path()?)? {
-        let relationship = if active == recovery.temporary {
-            "active"
-        } else {
-            "inactive"
-        };
-        result.push_str(&format!(
-            "\nClockCap recovery record: {relationship}, requested {} MHz",
-            recovery.target_mhz
-        ));
-    }
-    Ok(result)
+    let recovery = read_recovery(&recovery_path()?)?.map(|record| CpuRecoveryStatus {
+        original_scheme: record.original.to_string(),
+        clockcap_scheme: record.temporary.to_string(),
+        requested_mhz: record.target_mhz,
+        clockcap_scheme_active: active == record.temporary,
+    });
+    Ok(CpuStatus {
+        active_scheme: active.to_string(),
+        limits: frequency_classes(limits),
+        recovery,
+    })
 }
 
-pub fn apply(mhz: u32) -> Result<String, String> {
+pub fn apply(mhz: u32) -> Result<CpuApplied, String> {
     if !CPU_MHZ.contains(&mhz) {
         return Err("CPU frequency must be between 100 and 64000 MHz".into());
     }
     let journal = Journal::lock(recovery_path()?, "cpu.lock")?;
     let limits = apply_policy(&mut WindowsPower, &journal, mhz)?;
-    Ok(format!(
-        "CPU frequency policy applied and read back. Runtime frequency has not been verified.\n{}",
-        format_limits(limits)
-    ))
+    Ok(CpuApplied {
+        requested_mhz: mhz,
+        percentage: None,
+        verified_limits: frequency_classes(limits),
+    })
 }
 
 /// Applies a percentage of an explicit reference frequency as an integer MHz cap.
-pub fn apply_percent(percent: u32, base_mhz: u32) -> Result<String, String> {
+pub fn apply_percent(percent: u32, base_mhz: u32) -> Result<CpuApplied, String> {
     let target_mhz = percentage_limit_mhz(percent, base_mhz)?;
-    let result = apply(target_mhz)?;
-    Ok(format!(
-        "{percent}% of {base_mhz} MHz -> {target_mhz} MHz\n{result}"
-    ))
+    let mut result = apply(target_mhz)?;
+    result.percentage = Some(PercentageRequest { percent, base_mhz });
+    Ok(result)
 }
 
 fn percentage_limit_mhz(percent: u32, base_mhz: u32) -> Result<u32, String> {
@@ -107,18 +146,17 @@ fn percentage_limit_mhz(percent: u32, base_mhz: u32) -> Result<u32, String> {
     Ok(target_mhz)
 }
 
-pub fn restore() -> Result<String, String> {
+pub fn restore() -> Result<CpuRestore, String> {
     let journal = Journal::lock(recovery_path()?, "cpu.lock")?;
     let Some(recovery) = read_recovery(&journal.path)? else {
-        return Ok("No ClockCap CPU recovery record".into());
+        return Ok(CpuRestore::NoRecord);
     };
     let switched = restore_policy(&mut WindowsPower, &journal, recovery)?;
     Ok(if switched {
-        "Restored the original power scheme"
+        CpuRestore::OriginalSchemeRestored
     } else {
-        "Kept the current power scheme and finished ClockCap cleanup"
-    }
-    .into())
+        CpuRestore::CurrentSchemeKept
+    })
 }
 
 fn apply_policy(
@@ -198,27 +236,8 @@ fn restore_policy(
     Ok(switched)
 }
 
-fn format_limits(limits: Limits) -> String {
-    fn display(mhz: u32) -> String {
-        if mhz == 0 {
-            "no explicit cap".into()
-        } else {
-            format!("{mhz} MHz")
-        }
-    }
-    limits
-        .into_iter()
-        .enumerate()
-        .map(|(index, domain)| match domain {
-            Some([ac, dc]) => format!(
-                "CPU frequency class {index}: AC {}, DC {}",
-                display(ac),
-                display(dc)
-            ),
-            None => format!("CPU frequency class {index}: setting unavailable"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+fn frequency_classes(limits: Limits) -> [Option<FrequencyClassLimit>; 2] {
+    limits.map(|entry| entry.map(|[ac_mhz, dc_mhz]| FrequencyClassLimit { ac_mhz, dc_mhz }))
 }
 
 #[cfg(test)]
