@@ -159,7 +159,7 @@ fn validate_uuid(uuid: &str) -> Result<(), String> {
 fn eligible_device<'a>(nvml: &'a Nvml, uuid: &str, driver: &str) -> Result<Device<'a>, String> {
     let device = nvml.device(uuid)?;
     let model = device.name()?;
-    if !verified_pair(&model, driver) || !nvml.can_write_offsets() {
+    if !verified_pair(&model, driver) {
         return Err(format!(
             "GPU offset control is not verified for {model}, driver {driver}"
         ));
@@ -247,11 +247,18 @@ fn recovery_state(
     if observation.driver != record.driver {
         return RecoveryState::DriverChanged;
     }
-    if !observation.offset_write_verified {
+    if !verified_pair(&observation.model, &observation.driver) {
         return RecoveryState::DeviceNotVerified;
     }
     match &observation.offsets {
-        Ok(current) => offset_state(current, record.original, record.requested),
+        Ok(current) => {
+            let state = offset_state(current, record.original, record.requested);
+            if state == RecoveryState::ReadyToRestore && !observation.offset_write_verified {
+                RecoveryState::DeviceNotVerified
+            } else {
+                state
+            }
+        }
         Err(_) => RecoveryState::ReadbackUnavailable,
     }
 }
@@ -285,6 +292,9 @@ pub fn apply(uuid: &str, requested: i32) -> Result<GpuApplied, String> {
     let nvml = Nvml::open()?;
     let driver = nvml.driver_version()?;
     let mut device = eligible_device(&nvml, uuid, &driver)?;
+    if !nvml.can_write_offsets() {
+        return Err("NVML does not export nvmlDeviceSetClockOffsets".into());
+    }
     apply_offset(&mut device, &journal, uuid, &driver, requested)
 }
 
@@ -695,6 +705,39 @@ mod tests {
             recovery_state(UUID, &saved, Some(&observation)),
             RecoveryState::OriginalAlreadyPresent
         );
+    }
+
+    #[test]
+    fn verified_gpu_without_setter_can_finish_recovery_when_original_is_present() {
+        let journal = test_journal();
+        journal
+            .create(&format!("1\n{UUID}\n{DRIVER}\n-50\n-100\n"))
+            .unwrap();
+        let saved = read_record(&journal.path).unwrap().unwrap();
+        let mut gpu = MockGpu::new(-50);
+        gpu.fail = true;
+        let mut observation = GpuObservation {
+            model: MODEL.into(),
+            driver: DRIVER.into(),
+            offset_write_verified: false,
+            offsets: gpu.snapshot(),
+        };
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::OriginalAlreadyPresent
+        );
+        observation.offsets = MockGpu::new(-100).snapshot();
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::DeviceNotVerified
+        );
+        assert_eq!(
+            restore_offset(&mut gpu, &journal, saved.original, saved.requested).unwrap(),
+            GpuRestore::OriginalAlreadyPresent { mhz: -50 }
+        );
+        assert!(gpu.writes.is_empty());
+        assert!(read_record(&journal.path).unwrap().is_none());
+        cleanup(journal);
     }
 
     #[test]

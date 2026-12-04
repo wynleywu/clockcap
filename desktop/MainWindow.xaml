@@ -71,6 +71,13 @@
                         <StackPanel>
                             <TextBlock Text="GPU" Style="{DynamicResource CardTitle}"/>
                             <ComboBox x:Name="GpuPicker" DisplayMemberPath="Label" AutomationProperties.Name="选择 GPU" Margin="0,6,0,0"/>
+                            <Grid x:Name="GpuLookupRow" Visibility="Collapsed" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <TextBox x:Name="GpuUuid" MaxLength="40" ToolTip="粘贴 ClockCap 记录中的 GPU UUID"
+                                         AutomationProperties.Name="手动查询的 GPU UUID"/>
+                                <Button x:Name="GpuLookup" Grid.Column="1" Content="查询 UUID" Margin="8,0,0,0"
+                                        Style="{DynamicResource Pill}" IsEnabled="False"/>
+                            </Grid>
                             <TextBlock x:Name="GpuReading" Text="—" Style="{DynamicResource Metric}" Margin="0,8,0,0"/>
                             <TextBlock Text="显卡核心频率读数" Style="{DynamicResource MutedText}"/>
                             <Border Background="{DynamicResource Canvas}" CornerRadius="10" Padding="12,9" Margin="0,16,0,16">

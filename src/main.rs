@@ -3,7 +3,7 @@ use std::process::ExitCode;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod status_json;
 
-const USAGE: &str = "Usage:\n  clockcap probe [--json]\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID> [--if-record <ID>]\n  clockcap gpu offset dismiss <GPU-UUID> --confirm [--if-record <ID>]";
+const USAGE: &str = "Usage:\n  clockcap probe [--json]\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore [--if-scheme <GUID>]\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID> [--if-record <ID>]\n  clockcap gpu offset dismiss <GPU-UUID> --confirm [--if-record <ID>]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -160,7 +160,7 @@ fn run_gpu_offset(_: Vec<std::ffi::OsString>) -> ExitCode {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn run_cpu(action: Option<&str>, args: Vec<std::ffi::OsString>) -> ExitCode {
-    use clockcap::cpu_policy::{self, CpuRestore};
+    use clockcap::cpu_policy;
 
     let result = match (action, args.as_slice()) {
         (Some("status"), [flag]) if flag == "--json" => {
@@ -185,13 +185,12 @@ fn run_cpu(action: Option<&str>, args: Vec<std::ffi::OsString>) -> ExitCode {
             }
             output
         }),
-        (Some("restore"), []) => cpu_policy::restore().map(|result| match result {
-            CpuRestore::NoRecord => "No ClockCap CPU recovery record".into(),
-            CpuRestore::OriginalSchemeRestored => "Restored the original power scheme".into(),
-            CpuRestore::CurrentSchemeKept => {
-                "Kept the current power scheme and finished ClockCap cleanup".into()
-            }
-        }),
+        (Some("restore"), []) => cpu_policy::restore().map(format_cpu_restore),
+        (Some("restore"), [flag, scheme]) if flag == "--if-scheme" => scheme
+            .to_str()
+            .ok_or_else(|| "Expected a power scheme GUID".into())
+            .and_then(cpu_policy::restore_if_scheme)
+            .map(format_cpu_restore),
         (Some("apply"), [mhz]) => mhz
             .to_str()
             .and_then(|value| value.parse().ok())
@@ -217,6 +216,18 @@ fn run_cpu(action: Option<&str>, args: Vec<std::ffi::OsString>) -> ExitCode {
         }
     };
     print_result(result)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn format_cpu_restore(result: clockcap::cpu_policy::CpuRestore) -> String {
+    use clockcap::cpu_policy::CpuRestore;
+    match result {
+        CpuRestore::NoRecord => "No ClockCap CPU recovery record".into(),
+        CpuRestore::OriginalSchemeRestored => "Restored the original power scheme".into(),
+        CpuRestore::CurrentSchemeKept => {
+            "Kept the current power scheme and finished ClockCap cleanup".into()
+        }
+    }
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

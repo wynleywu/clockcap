@@ -147,11 +147,34 @@ fn percentage_limit_mhz(percent: u32, base_mhz: u32) -> Result<u32, String> {
 }
 
 pub fn restore() -> Result<CpuRestore, String> {
+    restore_matching(None)
+}
+
+/// Restores only the power scheme shown to the caller before confirmation.
+pub fn restore_if_scheme(scheme: &str) -> Result<CpuRestore, String> {
+    restore_matching(Some(scheme.parse()?))
+}
+
+fn restore_matching(expected_scheme: Option<Guid>) -> Result<CpuRestore, String> {
     let journal = Journal::lock(recovery_path()?, "cpu.lock")?;
-    let Some(recovery) = read_recovery(&journal.path)? else {
+    restore_with_expected(&mut WindowsPower, &journal, expected_scheme)
+}
+
+fn restore_with_expected(
+    power: &mut impl PowerBackend,
+    journal: &Journal,
+    expected_scheme: Option<Guid>,
+) -> Result<CpuRestore, String> {
+    let recovery = read_recovery(&journal.path)?;
+    if expected_scheme
+        .is_some_and(|scheme| recovery.is_none_or(|record| record.temporary != scheme))
+    {
+        return Err("CPU recovery record changed; refresh and confirm again".into());
+    }
+    let Some(recovery) = recovery else {
         return Ok(CpuRestore::NoRecord);
     };
-    let switched = restore_policy(&mut WindowsPower, &journal, recovery)?;
+    let switched = restore_policy(power, journal, recovery)?;
     Ok(if switched {
         CpuRestore::OriginalSchemeRestored
     } else {
@@ -395,5 +418,26 @@ mod tests {
         assert!(!restore_policy(&mut power, &journal, recovery).unwrap());
         assert_eq!(power.active, selected);
         assert!(power.copied.is_none());
+    }
+
+    #[test]
+    fn conditional_restore_preserves_a_replaced_cpu_scheme_and_record() {
+        let directory = TestDirectory::new();
+        let journal = directory.journal();
+        let mut power = FakePower::new();
+        apply_policy(&mut power, &journal, 2500).unwrap();
+        let previous = "30000000-0000-0000-0000-000000000000".parse().unwrap();
+        assert!(restore_with_expected(&mut power, &journal, Some(previous)).is_err());
+        assert_eq!(power.active, power.temporary);
+        assert!(power.copied.is_some());
+        assert_eq!(
+            read_recovery(&journal.path).unwrap().unwrap().temporary,
+            power.temporary
+        );
+        let expected = power.temporary;
+        assert_eq!(
+            restore_with_expected(&mut power, &journal, Some(expected)).unwrap(),
+            CpuRestore::OriginalSchemeRestored
+        );
     }
 }
