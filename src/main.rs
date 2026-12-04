@@ -1,7 +1,6 @@
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "Usage: clockcap probe\n\nRead CPU and GPU information without changing hardware settings.";
+const USAGE: &str = "Usage:\n  clockcap probe\n  clockcap cpu status\n  clockcap cpu apply <MHz>\n  clockcap cpu restore";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -10,6 +9,7 @@ fn main() -> ExitCode {
         args.next(),
     ) {
         (Some("probe"), None) => run_probe(),
+        (Some("cpu"), Some(action)) => run_cpu(action.to_str(), args.collect()),
         (None | Some("-h" | "--help"), None) => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -23,6 +23,41 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn run_cpu(action: Option<&str>, args: Vec<std::ffi::OsString>) -> ExitCode {
+    use clockcap::cpu_policy;
+
+    let result = match (action, args.as_slice()) {
+        (Some("status"), []) => cpu_policy::status(),
+        (Some("restore"), []) => cpu_policy::restore(),
+        (Some("apply"), [mhz]) => mhz
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| "Expected a whole number in MHz".into())
+            .and_then(cpu_policy::apply),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(output) => {
+            println!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn run_cpu(_: Option<&str>, _: Vec<std::ffi::OsString>) -> ExitCode {
+    eprintln!("CPU policy operations require Windows x64.");
+    ExitCode::FAILURE
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

@@ -2,5 +2,5 @@
 name = "clockcap"
 version = "0.1.0"
 edition = "2024"
-description = "Read-only hardware and clock probe for Windows"
+description = "Hardware clock probe and CPU frequency policy tool for Windows"
 publish = false

@@ -5,6 +5,9 @@ use std::ops::RangeInclusive;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod cpu_policy;
+
 #[derive(Debug)]
 pub struct Cpu {
     pub name: Option<String>,

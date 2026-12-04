@@ -41,7 +41,7 @@ pub(crate) fn probe() -> Result<Vec<NvidiaGpu>, String> {
     parse_gpus(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn system_directory() -> Result<PathBuf, String> {
+pub(super) fn system_directory() -> Result<PathBuf, String> {
     let mut buffer = vec![0; 260];
     loop {
         // SAFETY: The pointer is valid for the advertised number of UTF-16 units.

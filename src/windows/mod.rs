@@ -1,5 +1,6 @@
 pub(super) mod cpu;
 pub(super) mod nvidia;
+pub(super) mod power;
 
 use std::collections::HashSet;
 use std::mem::size_of;
