@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
@@ -56,24 +57,13 @@ namespace ClockCapDesktop
 
     internal static class StartupManager
     {
-        private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string ValueName = "ClockCap";
+        private const string TaskName = "ClockCap";
+        private const string LegacyRunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string LegacyValueName = "ClockCap";
 
         internal static bool IsEnabled()
         {
-            try
-            {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
-                {
-                    if (key == null) return false;
-                    object value = key.GetValue(ValueName);
-                    return value is string && !String.IsNullOrWhiteSpace((string)value);
-                }
-            }
-            catch
-            {
-                return false;
-            }
+            return RunSchtasks("/Query /TN \"" + TaskName + "\"") == 0;
         }
 
         internal static bool SetEnabled(bool enabled, out string error)
@@ -81,29 +71,57 @@ namespace ClockCapDesktop
             error = null;
             try
             {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true)
-                    ?? Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                RemoveLegacyRunKey();
+                if (!enabled)
                 {
-                    if (key == null)
+                    int deleteCode = RunSchtasks("/Delete /TN \"" + TaskName + "\" /F");
+                    if (deleteCode != 0 && IsEnabled())
                     {
-                        error = "无法打开开机自启注册表项。";
+                        error = "关闭开机自启失败，请确认以管理员身份运行。";
                         return false;
                     }
-                    if (enabled)
+                    return true;
+                }
+
+                string exe = Assembly.GetExecutingAssembly().Location;
+                if (String.IsNullOrWhiteSpace(exe))
+                {
+                    error = "无法定位当前程序路径。";
+                    return false;
+                }
+
+                string escapedExe = EscapeXml(exe);
+                string xml =
+                    "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                    "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                    "  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>\r\n" +
+                    "  <Principals><Principal id=\"Author\"><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n" +
+                    "  <Settings>\r\n" +
+                    "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +
+                    "    <Enabled>true</Enabled>\r\n" +
+                    "  </Settings>\r\n" +
+                    "  <Actions Context=\"Author\"><Exec><Command>" + escapedExe + "</Command><Arguments>--autostart</Arguments></Exec></Actions>\r\n" +
+                    "</Task>";
+
+                string tempXml = Path.Combine(Path.GetTempPath(), "clockcap-task-" + Process.GetCurrentProcess().Id + ".xml");
+                try
+                {
+                    File.WriteAllText(tempXml, xml, System.Text.Encoding.Unicode);
+                    int code = RunSchtasks("/Create /TN \"" + TaskName + "\" /XML \"" + tempXml + "\" /F");
+                    if (code != 0)
                     {
-                        string exe = Assembly.GetExecutingAssembly().Location;
-                        if (String.IsNullOrWhiteSpace(exe))
-                        {
-                            error = "无法定位当前程序路径。";
-                            return false;
-                        }
-                        key.SetValue(ValueName, "\"" + exe + "\" --autostart", RegistryValueKind.String);
-                    }
-                    else
-                    {
-                        key.DeleteValue(ValueName, false);
+                        error = "创建开机自启任务失败，请确认以管理员身份运行。";
+                        return false;
                     }
                     return true;
+                }
+                finally
+                {
+                    try { if (File.Exists(tempXml)) File.Delete(tempXml); }
+                    catch { }
                 }
             }
             catch (Exception failure)
@@ -115,9 +133,70 @@ namespace ClockCapDesktop
 
         internal static void SyncPathIfEnabled()
         {
-            if (!IsEnabled()) return;
+            bool hadLegacy = HasLegacyRunKey();
+            if (!hadLegacy && !IsEnabled()) return;
             string ignored;
             SetEnabled(true, out ignored);
+        }
+
+        private static bool HasLegacyRunKey()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(LegacyRunKeyPath, false))
+                {
+                    if (key == null) return false;
+                    object value = key.GetValue(LegacyValueName);
+                    return value is string && !String.IsNullOrWhiteSpace((string)value);
+                }
+            }
+            catch { return false; }
+        }
+
+        private static void RemoveLegacyRunKey()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(LegacyRunKeyPath, true))
+                {
+                    if (key != null) key.DeleteValue(LegacyValueName, false);
+                }
+            }
+            catch { }
+        }
+
+        private static int RunSchtasks(string arguments)
+        {
+            try
+            {
+                var start = new ProcessStartInfo("schtasks.exe", arguments)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (var process = Process.Start(start))
+                {
+                    if (process == null) return -1;
+                    process.WaitForExit(10000);
+                    return process.HasExited ? process.ExitCode : -1;
+                }
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        private static string EscapeXml(string text)
+        {
+            return text
+                .Replace("&", "&amp;")
+                .Replace("<", "&lt;")
+                .Replace(">", "&gt;")
+                .Replace("\"", "&quot;")
+                .Replace("'", "&apos;");
         }
     }
 
