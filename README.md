@@ -47,9 +47,11 @@ cargo run -- cpu restore
 
 恢复后原方案 GUID 与设置读回一致，ClockCap 临时方案和恢复记录已清理。此记录覆盖该台式机和本次负载。AC/DC 两项均读回，实机负载在接电状态完成。
 
-## RTX 3090 的 GPU 调节接口
+同机复测了 `60% --base-mhz 3700`。工具换算为 2220 MHz，两类 AC/DC 设置均读回 2220 MHz。在同一满载下，Processor Frequency 中位数为 3696 → 2197 → 3696 MHz，% Processor Performance 中位数为 131.84% → 59.00% → 132.00%。原平衡方案已恢复。
 
-在驱动 610.88 的 RTX 3090 上，NVML 的 `nvmlDeviceGetClockOffsets` 可读回 P0、P2、P8 图形时钟偏移，实测均为 0 MHz，驱动返回的偏移范围均为 −1000 至 +1000 MHz。DLL 导出了对应的写入函数，写入及还原仍需实测。偏移作用于性能状态的时钟曲线。硬上限功能仍缺少已确认的锁频上下限读回接口，因此 ClockCap 的 GPU 入口保持只读。 [NVML 查询](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) · [NVML 控制](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html)
+## GPU 兼容性
+
+硬上限和时钟偏移分别记录。RTX 3090 已通过负偏移写入与原值恢复的实验，ClockCap 正式 CLI 的 GPU 入口目前提供只读遥测。 [GPU 兼容表](docs/gpu-compatibility.md)
 
 ## 验证
 
