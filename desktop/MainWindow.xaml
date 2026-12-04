@@ -65,7 +65,7 @@
                                     <TextBlock Text="处理器" Style="{DynamicResource CardTitle}"/>
                                     <TextBlock x:Name="HomeCpuName" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
                                     <TextBlock x:Name="HomeCpuTemperature" Text="温度正在读取…" Style="{DynamicResource SecondaryText}"
-                                               Margin="0,3,0,0" ToolTip="最高核心温度，由 Core Temp 提供"/>
+                                               Margin="0,3,0,0" ToolTip="Intel 封装温度需要 PawnIO、IntelMSR.bin 和管理员权限。也支持 Core Temp 的最高核心温度。"/>
                                 </StackPanel>
                                 <CheckBox x:Name="HomeCpuCheck" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
                                           IsChecked="True" VerticalAlignment="Top" AutomationProperties.Name="启用处理器限速"/>
@@ -107,7 +107,7 @@
                                     <TextBlock x:Name="CpuRecoveryDevice" Style="{DynamicResource SecondaryText}"/>
                                 </Button>
                                 <TextBlock x:Name="CpuRecoveryTemperature" Style="{DynamicResource SecondaryText}"
-                                           Margin="0,3,0,0" ToolTip="最高核心温度，由 Core Temp 提供"/>
+                                           Margin="0,3,0,0" ToolTip="Intel 封装温度需要 PawnIO、IntelMSR.bin 和管理员权限。也支持 Core Temp 的最高核心温度。"/>
                             </StackPanel>
 
                             <Border Grid.Row="1" BorderBrush="{DynamicResource Separator}" BorderThickness="0,1" Margin="0,12" Padding="0,12" VerticalAlignment="Center">
@@ -373,14 +373,17 @@
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Button x:Name="AdvancedButton" Grid.Column="0" Content="高级设置" Style="{DynamicResource TextLinkButton}" VerticalAlignment="Center"/>
-                <TextBlock x:Name="StatusLine" Grid.Column="1" Text="正在读取硬件状态…" Style="{DynamicResource MutedText}"
+                <Button x:Name="UpdateButton" Grid.Column="1" Content="重启更新" Style="{DynamicResource AccentLinkButton}"
+                        VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed" ToolTip="新版本已在后台下载完成，单击立即重启更新"/>
+                <TextBlock x:Name="StatusLine" Grid.Column="2" Text="正在读取硬件状态…" Style="{DynamicResource MutedText}"
                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="16,0,16,0"
                            TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
-                <Button x:Name="RefreshButton" Grid.Column="2" Content="刷新" Style="{DynamicResource AccentLinkButton}" VerticalAlignment="Center"/>
+                <Button x:Name="RefreshButton" Grid.Column="3" Content="刷新" Style="{DynamicResource AccentLinkButton}" VerticalAlignment="Center"/>
             </Grid>
         </Border>
     </Grid>

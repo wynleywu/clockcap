@@ -6,6 +6,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -16,7 +18,9 @@ namespace ClockCapDesktop
 
     internal static class Bridge
     {
-        private static readonly string Cli = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "clockcap.exe");
+        private const string EmbeddedCliResource = "ClockCap.clockcap.exe";
+        private static readonly object CliLock = new object();
+        private static string cachedCli;
         private const string GuidPattern = @"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
         private static readonly Regex Uuid = new Regex(@"\AGPU-" + GuidPattern + @"\z", RegexOptions.CultureInvariant);
         private static readonly Regex Record = new Regex(@"\A" + GuidPattern + @"\z", RegexOptions.CultureInvariant);
@@ -29,9 +33,117 @@ namespace ClockCapDesktop
         private const int WriteTimeoutMs = 60000;
         private const int KillWaitMs = 5000;
 
+        private static string ResolveCli()
+        {
+            lock (CliLock)
+            {
+                if (!String.IsNullOrEmpty(cachedCli) && File.Exists(cachedCli))
+                    return cachedCli;
+
+                string overridePath = Environment.GetEnvironmentVariable("CLOCKCAP_CLI_PATH");
+                if (!String.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
+                {
+                    cachedCli = overridePath;
+                    return cachedCli;
+                }
+
+                byte[] embedded = ReadEmbeddedCli();
+                if (embedded != null && embedded.Length > 0)
+                {
+                    cachedCli = EnsureExtractedCli(embedded);
+                    return cachedCli;
+                }
+
+                string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "clockcap.exe");
+                cachedCli = local;
+                return cachedCli;
+            }
+        }
+
+        private static byte[] ReadEmbeddedCli()
+        {
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(EmbeddedCliResource))
+            {
+                if (stream == null) return null;
+                using (var buffer = new MemoryStream())
+                {
+                    stream.CopyTo(buffer);
+                    return buffer.ToArray();
+                }
+            }
+        }
+
+        private static string EnsureExtractedCli(byte[] bytes)
+        {
+            string hash = ShortSha256(bytes);
+            string root = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ClockCap", "bin");
+            string dir = Path.Combine(root, hash);
+            string target = Path.Combine(dir, "clockcap.exe");
+
+            if (!File.Exists(target) || new FileInfo(target).Length != bytes.Length)
+            {
+                Directory.CreateDirectory(dir);
+                string temp = Path.Combine(dir, "clockcap." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    File.WriteAllBytes(temp, bytes);
+                    try
+                    {
+                        File.Move(temp, target);
+                    }
+                    catch (IOException)
+                    {
+                        if (!File.Exists(target) || new FileInfo(target).Length != bytes.Length)
+                        {
+                            File.Copy(temp, target, true);
+                        }
+                    }
+                }
+                finally
+                {
+                    try { if (File.Exists(temp)) File.Delete(temp); }
+                    catch { }
+                }
+            }
+
+            CleanupOldCliVersions(root, hash);
+            return target;
+        }
+
+        private static void CleanupOldCliVersions(string root, string currentHash)
+        {
+            try
+            {
+                if (!Directory.Exists(root)) return;
+                foreach (string directory in Directory.GetDirectories(root))
+                {
+                    string name = Path.GetFileName(directory);
+                    if (String.Equals(name, currentHash, StringComparison.OrdinalIgnoreCase)) continue;
+                    try { Directory.Delete(directory, true); }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static string ShortSha256(byte[] bytes)
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] digest = sha.ComputeHash(bytes);
+                var sb = new StringBuilder(16);
+                for (int i = 0; i < 8 && i < digest.Length; i++)
+                    sb.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
         internal static string Run(string arguments, bool readsOnly)
         {
-            var start = new ProcessStartInfo(Cli, arguments) {
+            string cli = ResolveCli();
+            var start = new ProcessStartInfo(cli, arguments) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,

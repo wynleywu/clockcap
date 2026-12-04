@@ -315,6 +315,7 @@ namespace ClockCapDesktop
         private string currentCpuSchemeFull;
         private string currentGpuUuidFull;
         private string currentPstatesDetails;
+        private ReadyUpdate readyUpdate;
 
         private sealed class Operation
         {
@@ -358,10 +359,11 @@ namespace ClockCapDesktop
 
         internal void Attach()
         {
-            window.Loaded += async (sender, args) => { CrashLog.Write("loaded"); await Refresh(true); };
+            window.Loaded += async (sender, args) => { CrashLog.Write("loaded"); await Refresh(true); StartBackgroundUpdateCheck(); };
             window.Closing += (sender, args) => { if (busy) args.Cancel = true; };
             window.Closed += (sender, args) => { closing = true; };
             Ui<Button>("AdvancedButton").Click += (sender, args) => ToggleAdvancedView();
+            Ui<Button>("UpdateButton").Click += (sender, args) => ApplyReadyUpdate();
             foreach (string name in new[] { "HomeCpuCheck", "HomeGpuCheck" })
             {
                 Ui<CheckBox>(name).Checked += (sender, args) => Controls();
@@ -405,6 +407,35 @@ namespace ClockCapDesktop
             Visible("AdvancedView", open);
             Visible("QuickView", !open);
             Ui<Button>("AdvancedButton").Content = open ? "返回简易视图" : "高级设置";
+        }
+
+        private async void StartBackgroundUpdateCheck()
+        {
+            try
+            {
+                await Task.Delay(2000);
+                if (closing) return;
+                ReadyUpdate found = await Task.Run(() => Updater.CheckAndDownload());
+                if (closing || found == null) return;
+                readyUpdate = found;
+                var button = Ui<Button>("UpdateButton");
+                button.Content = "重启更新 v" + found.Version;
+                button.Visibility = Visibility.Visible;
+            }
+            catch { }
+        }
+
+        private void ApplyReadyUpdate()
+        {
+            if (busy || closing || readyUpdate == null) return;
+            string error;
+            if (!Updater.ApplyAndRestart(readyUpdate, out error))
+            {
+                Text("StatusLine", error ?? "更新未能启动");
+                return;
+            }
+            closing = true;
+            window.Close();
         }
 
         private void CopyText(string value, string feedback)
@@ -511,7 +542,9 @@ namespace ClockCapDesktop
                 string cpuName = Bridge.Text(cpu, "name") ?? "未读取到处理器";
                 Text("HomeCpuName", cpuName);
                 Text("HomeGpuName", Selection == null ? "未读取到 NVIDIA 显卡" : Selection.Name);
-                string cpuTemperature = TemperatureText("最高核心温度", cpu, "hottest_core_celsius");
+                string cpuTemperature = gpuStatusCurrent && Bridge.Number(cpu, "package_temperature_celsius").HasValue
+                    ? TemperatureText("封装温度", cpu, "package_temperature_celsius")
+                    : TemperatureText("最高核心温度", cpu, "hottest_core_celsius");
                 Text("HomeCpuTemperature", cpuTemperature);
                 Text("CpuRecoveryTemperature", cpuTemperature);
                 int? cpuTurbo = Bridge.Number(cpu, "max_turbo_mhz");
