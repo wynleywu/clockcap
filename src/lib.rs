@@ -56,12 +56,20 @@ pub struct DashboardReport {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn dashboard(requested_gpu: Option<&str>) -> DashboardReport {
-    let probe = probe();
+    let session = windows::nvidia::probe_session();
+    let probe = ProbeReport {
+        cpu: windows::cpu::probe(),
+        windows_display_adapters: windows::display_adapter_names(),
+        nvidia_gpus: session.1,
+    };
     let cpu = cpu_policy::status();
     let gpu_uuid = requested_gpu
         .map(str::to_owned)
         .or_else(|| first_nvidia_uuid(&probe));
-    let gpu = gpu_uuid.as_deref().map(gpu_offset::status);
+    let gpu = gpu_uuid.as_deref().map(|uuid| match &session.0 {
+        Ok(nvml) => gpu_offset::status_on(nvml, uuid),
+        Err(_) => gpu_offset::status(uuid),
+    });
     DashboardReport {
         probe,
         cpu,

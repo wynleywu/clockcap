@@ -16,9 +16,19 @@ unsafe extern "system" {
 }
 
 pub(crate) fn probe() -> Result<Vec<NvidiaGpu>, String> {
-    match probe_nvml() {
-        Ok(gpus) => Ok(gpus),
-        Err(error) => select_probe(Err(error), probe_smi()),
+    probe_session().1
+}
+
+pub(crate) fn probe_session() -> (Result<Nvml, String>, Result<Vec<NvidiaGpu>, String>) {
+    match Nvml::open() {
+        Ok(nvml) => {
+            let gpus = match gpus_from_nvml(&nvml) {
+                Ok(gpus) => Ok(gpus),
+                Err(error) => select_probe(Err(error), probe_smi()),
+            };
+            (Ok(nvml), gpus)
+        }
+        Err(error) => (Err(error.clone()), select_probe(Err(error), probe_smi())),
     }
 }
 
@@ -35,8 +45,7 @@ fn select_probe(
     }
 }
 
-fn probe_nvml() -> Result<Vec<NvidiaGpu>, String> {
-    let nvml = Nvml::open()?;
+fn gpus_from_nvml(nvml: &Nvml) -> Result<Vec<NvidiaGpu>, String> {
     let driver = nvml.driver_version()?;
     let count = nvml.device_count()?;
     let mut gpus = Vec::with_capacity(count as usize);

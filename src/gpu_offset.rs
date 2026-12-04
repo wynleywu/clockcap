@@ -210,8 +210,22 @@ fn read_record(path: &Path) -> Result<Option<RecoveryRecord>, String> {
 /// Reads the offset state and any pending recovery without writing driver settings.
 pub fn status(uuid: &str) -> Result<GpuStatus, String> {
     validate_uuid(uuid)?;
+    match Nvml::open() {
+        Ok(nvml) => status_on(&nvml, uuid),
+        Err(error) => status_from_parts(uuid, Err(error)),
+    }
+}
+
+pub(crate) fn status_on(nvml: &Nvml, uuid: &str) -> Result<GpuStatus, String> {
+    validate_uuid(uuid)?;
+    status_from_parts(uuid, observe_on(nvml, uuid))
+}
+
+fn status_from_parts(
+    uuid: &str,
+    observation: Result<GpuObservation, String>,
+) -> Result<GpuStatus, String> {
     let record = find_record(&journal_path()?, uuid)?.map(|(_, record)| record);
-    let observation = observe(uuid);
     let recovery = record.map(|record| PendingRecovery {
         state: recovery_state(uuid, &record, observation.as_ref().ok()),
         record,
@@ -223,8 +237,7 @@ pub fn status(uuid: &str) -> Result<GpuStatus, String> {
     })
 }
 
-fn observe(uuid: &str) -> Result<GpuObservation, String> {
-    let nvml = Nvml::open()?;
+fn observe_on(nvml: &Nvml, uuid: &str) -> Result<GpuObservation, String> {
     let driver = nvml.driver_version()?;
     let device = nvml.device(uuid)?;
     let model = device.name()?;

@@ -85,7 +85,27 @@ namespace ClockCapDesktop
         internal static Data Object(Data source, string key) { return Field(source, key) as Data; }
         internal static string Text(Data source, string key) { return Field(source, key) as string; }
         internal static bool Flag(Data source, string key) { return System.Object.Equals(Field(source, key), true); }
-        internal static int? Number(Data source, string key) { return Field(source, key) as int?; }
+        internal static int? Number(Data source, string key) { return AsInt(Field(source, key)); }
+
+        internal static int? AsInt(object value)
+        {
+            if (value == null) return null;
+            try
+            {
+                if (value is int) return (int)value;
+                if (value is long)
+                {
+                    long n = (long)value;
+                    if (n < int.MinValue || n > int.MaxValue) return null;
+                    return (int)n;
+                }
+                return Convert.ToInt32(value, CultureInfo.InvariantCulture);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
         internal static object[] Array(Data source, string key)
         {
             var values = Field(source, key) as IList;

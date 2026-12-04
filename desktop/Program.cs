@@ -8,7 +8,9 @@ using System.Security.Principal;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Markup;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace ClockCapDesktop
@@ -20,9 +22,15 @@ namespace ClockCapDesktop
         [STAThread]
         private static int Main()
         {
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
             try
             {
                 var app = new Application();
+                app.DispatcherUnhandledException += (sender, args) =>
+                {
+                    MessageBox.Show(args.Exception.Message, "ClockCap 发生错误", MessageBoxButton.OK, MessageBoxImage.Error);
+                    args.Handled = true;
+                };
                 app.Resources.MergedDictionaries.Add((ResourceDictionary)Load("Theme.xaml"));
                 var window = (Window)Load("MainWindow.xaml");
                 new Dashboard(window).Attach();
@@ -171,6 +179,11 @@ namespace ClockCapDesktop
                 current = await Task.Run(() => Snapshot.Query(uuid));
                 if (!closing) Render();
             }
+            catch (Exception error)
+            {
+                notice = "刷新失败 · " + error.Message;
+                if (!closing) Text("StatusLine", notice);
+            }
             finally
             {
                 busy = false;
@@ -237,13 +250,13 @@ namespace ClockCapDesktop
         private static bool Uniform(Data gpu, int expected)
         {
             var values = Offsets(gpu);
-            return values.Length == 16 && values.All(value => (value as int?) == expected);
+            return values.Length == 16 && values.All(value => Bridge.AsInt(value) == expected);
         }
         private static string OffsetText(Data gpu)
         {
             var values = Offsets(gpu);
             if (values.Length == 0) return "暂无法读取";
-            if (values.All(value => Object.Equals(value, values[0]))) return MHz(values[0] as int?);
+            if (values.All(value => Object.Equals(Bridge.AsInt(value), Bridge.AsInt(values[0])))) return MHz(Bridge.AsInt(values[0]));
             return "各 P-state 数值不同";
         }
 
