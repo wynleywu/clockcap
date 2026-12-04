@@ -13,13 +13,13 @@
 
 ## 状态与操作
 
-首页的处理器和显卡卡片在启动、刷新及操作后读回时显示摄氏温度。显卡显示所选 NVIDIA 设备的核心温度。处理器优先显示 Intel 封装温度，其次使用 [Core Temp](https://www.alcpu.com/CoreTemp/) 共享的最高核心温度，再使用 LibreHardwareMonitor 提供的 CPU 温度。没有可用读数时显示「温度暂不可用」。
+首页的处理器和显卡卡片在启动、刷新及操作后读回时显示摄氏温度。显卡显示所选 NVIDIA 设备的核心温度。处理器优先显示 Intel 封装温度，其次使用 [Core Temp](https://www.alcpu.com/CoreTemp/) 共享的最高核心温度，再使用内嵌 [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) 提供的 CPU 温度。没有可用读数时显示「温度暂不可用」。
 
 ### LibreHardwareMonitor 温度
 
-如果 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) 已在运行，并通过 Web Server 提供本机 `http://127.0.0.1:8085/data.json`，ClockCap 会在刷新时自动读取该端点。使用支持仅监听回环地址的 LibreHardwareMonitor 构建。当前连接不携带认证信息。
+桌面把 LibreHardwareMonitorLib 0.9.6 打进 `ClockCap.exe`，只采集 CPU 和显卡温度。刷新时会把只读 helper 解压到 `%LOCALAPPDATA%\ClockCap\lhm\0.9.6\` 并启动，不必再运行独立 LibreHardwareMonitor 或本机 Web Server。库采用 MPL-2.0。部分 CPU 温度仍需本机已配置的 PawnIO；NVIDIA 核心温度继续由 ClockCap CLI 直读。
 
-显卡卡片中的「LHM」入口显示来源自身报告的显卡及传感器，含 AMD、Intel 和 NVIDIA。点击可查看完整列表。同型号卡以 LibreHardwareMonitor 设备 ID 区分。该列表用于温度监测，显卡控制仍使用 ClockCap 当前选中的 NVIDIA UUID。
+显卡卡片中的「LHM」入口显示 helper 报告的显卡及传感器，含 AMD、Intel 和 NVIDIA。点击可查看完整列表。同型号卡以 LibreHardwareMonitor 设备 ID 区分。该列表用于温度监测，显卡控制仍使用 ClockCap 当前选中的 NVIDIA UUID。采集失败时该备用源为空，已有直读温度不受影响。
 
 WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方案和选中 GPU 的偏移与恢复记录。写入完成后会再次调用该命令并确认配置值。单独的 `probe --json`、`cpu status --json` 和 `gpu offset status` 仍可供终端使用。实测负载频率另见 [CPU 实机记录](../README.md#实机记录) 和 [GPU 兼容表](gpu-compatibility.md)。
 

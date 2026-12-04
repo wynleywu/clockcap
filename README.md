@@ -15,7 +15,7 @@ ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CP
 
 首页提供 80–100% 滑条及启动、关闭与恢复入口。CPU 按参考频率设置上限。显卡按读取到的曲线平台换算降幅，检测到外部曲线冲突或无法确认时会停用显卡写入，CPU 可单独操作。高级设置提供 CPU MHz 上限、显卡负偏移和 UUID 查询。[桌面构建与排障](docs/desktop.md) · [GPU 兼容表](docs/gpu-compatibility.md)
 
-桌面卡片显示 NVIDIA 显卡核心温度，以及受支持 Intel 处理器的封装温度。[CPU 温度设置](docs/desktop.md#cpu-封装温度)
+桌面卡片显示 NVIDIA 显卡核心温度，以及受支持 Intel 处理器的封装温度。其他 CPU 和 AMD、Intel 显卡可通过内嵌的 LibreHardwareMonitorLib 读取温度。[CPU 温度设置](docs/desktop.md#cpu-封装温度) · [LHM 温度](docs/desktop.md#librehardwaremonitor-温度)
 
 ## 运行
 

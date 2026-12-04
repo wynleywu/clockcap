@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Net;
+using System.Reflection;
 using System.Text;
-using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace ClockCapDesktop
@@ -14,55 +15,49 @@ namespace ClockCapDesktop
 
     internal sealed class LibreTemperatures
     {
-        private const int TimeoutMs = 600;
+        private const int TimeoutMs = 8000;
+        private const int KillWaitMs = 5000;
         private const int MaxBytes = 512 * 1024;
+        private const string ProbeVersion = "0.9.6";
         private static readonly string[] CpuTypes = { "/intelcpu/", "/amdcpu/" };
         private static readonly string[] GpuTypes = { "/gpu-nvidia/", "/gpu-amd/", "/gpu-intel/", "/gpu-intel-integrated/" };
         private static readonly string[] CpuNames = { "CPU Package", "Core (Tdie)", "Core (Tctl/Tdie)", "Core (Tctl)", "Core Max" };
         private static readonly string[] CpuLabels = { "封装温度", "CPU Tdie", "CPU Tctl/Tdie", "CPU Tctl", "最高核心温度" };
         private static readonly string[] GpuNames = { "GPU Core", "GPU Hot Spot" };
         private static readonly string[] GpuLabels = { "核心温度", "热点温度" };
+        private static readonly string[] BundledFiles = {
+            "ClockCap.Lhm.exe",
+            "LibreHardwareMonitorLib.dll",
+            "HidSharp.dll",
+            "RAMSPDToolkit-NDD.dll",
+            "DiskInfoToolkit.dll",
+            "BlackSharp.Core.dll",
+            "System.Memory.dll",
+            "System.Runtime.CompilerServices.Unsafe.dll",
+            "System.Buffers.dll",
+            "System.Numerics.Vectors.dll"
+        };
+
+        private static readonly object ProbeLock = new object();
 
         internal string Cpu { get; private set; }
         internal string[] Gpus { get; private set; }
 
         internal static LibreTemperatures Read()
         {
+            lock (ProbeLock)
             try
             {
-                var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:8085/data.json");
-                request.Proxy = null;
-                request.AllowAutoRedirect = false;
-                request.Timeout = TimeoutMs;
-                request.ReadWriteTimeout = TimeoutMs;
-                request.KeepAlive = false;
-                request.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.BypassCache);
-
-                // Cover the entire response, including slow or chunked bodies.
-                using (var deadline = new Timer(state => ((HttpWebRequest)state).Abort(), request, TimeoutMs, System.Threading.Timeout.Infinite))
-                using (var response = (HttpWebResponse)request.GetResponse())
-                {
-                    if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > MaxBytes)
-                        return null;
-                    using (var stream = response.GetResponseStream())
-                    using (var body = new MemoryStream())
-                    {
-                        if (stream == null) return null;
-                        var buffer = new byte[8192];
-                        int count;
-                        while ((count = stream.Read(buffer, 0, Math.Min(buffer.Length, MaxBytes + 1 - (int)body.Length))) > 0)
-                        {
-                            body.Write(buffer, 0, count);
-                            if (body.Length > MaxBytes) return null;
-                        }
-                        return Parse(new UTF8Encoding(false, true).GetString(body.ToArray()));
-                    }
-                }
+                string probe = InstallProbe();
+                if (probe == null) return null;
+                string json = RunProbe(probe);
+                return String.IsNullOrEmpty(json) ? null : Parse(json);
             }
-            catch (WebException) { return null; }
             catch (IOException) { return null; }
-            catch (ArgumentException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
             catch (InvalidOperationException) { return null; }
+            catch (Win32Exception) { return null; }
+            catch (ArgumentException) { return null; }
         }
 
         internal static LibreTemperatures Parse(string json)
@@ -87,6 +82,76 @@ namespace ClockCapDesktop
                 return new LibreTemperatures { Cpu = Format(label, values.Max().Value), Gpus = gpus };
             }
             return new LibreTemperatures { Gpus = gpus };
+        }
+
+        private static string InstallProbe()
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ClockCap", "lhm", ProbeVersion);
+            Directory.CreateDirectory(dir);
+            var assembly = Assembly.GetExecutingAssembly();
+            foreach (string file in BundledFiles)
+            {
+                using (var stream = assembly.GetManifestResourceStream("ClockCap.lhm." + file))
+                {
+                    if (stream == null) return null;
+                    byte[] bytes = ReadFully(stream);
+                    string path = Path.Combine(dir, file);
+                    if (SameBytes(path, bytes)) continue;
+                    File.WriteAllBytes(path, bytes);
+                }
+            }
+            return Path.Combine(dir, "ClockCap.Lhm.exe");
+        }
+
+        private static string RunProbe(string probe)
+        {
+            var start = new ProcessStartInfo(probe) {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+                WorkingDirectory = Path.GetDirectoryName(probe)
+            };
+            using (var process = Process.Start(start))
+            {
+                if (process == null) return null;
+                var output = process.StandardOutput.ReadToEndAsync();
+                process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(TimeoutMs))
+                {
+                    try { if (!process.HasExited) process.Kill(); }
+                    catch (InvalidOperationException) { }
+                    catch (Win32Exception) { }
+                    process.WaitForExit(KillWaitMs);
+                    return null;
+                }
+                if (process.ExitCode != 0) return null;
+                string text = output.GetAwaiter().GetResult();
+                if (String.IsNullOrEmpty(text) || text.Length > MaxBytes) return null;
+                return text.Trim();
+            }
+        }
+
+        private static byte[] ReadFully(Stream stream)
+        {
+            using (var body = new MemoryStream())
+            {
+                stream.CopyTo(body);
+                return body.ToArray();
+            }
+        }
+
+        private static bool SameBytes(string path, byte[] bytes)
+        {
+            if (!File.Exists(path)) return false;
+            byte[] existing = File.ReadAllBytes(path);
+            if (existing.Length != bytes.Length) return false;
+            for (int i = 0; i < bytes.Length; ++i)
+                if (existing[i] != bytes[i]) return false;
+            return true;
         }
 
         private static bool IsHardware(Data node, string[] prefixes)

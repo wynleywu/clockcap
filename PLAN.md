@@ -1,3 +1,29 @@
+# 内嵌 LibreHardwareMonitorLib
+
+Summary: 把 LibreHardwareMonitorLib 0.9.6 打进 ClockCap 单文件桌面程序，只开启 CPU 和显卡温度采集。打开即可读取，不必再运行独立 LibreHardwareMonitor 或本机 Web Server。
+
+Context: 当前 `desktop/LibreTemperatures.cs` 只读 `http://127.0.0.1:8085/data.json`。本机没有该进程时备用温度为空。桌面已是单文件 `ClockCap.exe`，刷新在后台线程调用 `Snapshot.Query`。Rust 层继续优先提供 Intel 封装温度、Core Temp 最高核心温度和 NVIDIA 核心温度。WPF 进程曾因 NVML 崩溃，LHM 的 NVAPI 放在独立 helper。
+
+System Impact: 温度备用源从外部 HTTP 改为随程序分发的只读 helper。不改硬件写入、恢复锁或曲线门控。WPF 仍只消费 JSON。
+
+Approach:
+- 构建时按 SHA-256 拉取 `LibreHardwareMonitorLib` 0.9.6 与必要托管依赖，编译 `ClockCap.Lhm.exe`，全部嵌入 `ClockCap.exe`。
+- 运行时解压到 `%LOCALAPPDATA%\ClockCap\lhm\0.9.6\`，哈希一致则跳过。
+- Helper 只 `IsCpuEnabled`/`IsGpuEnabled`，stdout JSON 走现有 `Parse()`。
+- 去掉外部 Web Server。超时或失败则该备用源为空。
+
+Changes:
+- `desktop/LhmProbe.cs` — helper
+- `desktop/LibreTemperatures.cs` — 解压、启动 helper，保留 Parse
+- `desktop/build.ps1` — 固定包、编译 helper、嵌入
+- `docs/desktop.md` / `PLAN.md` — 同步来源说明
+- 不改含他人未提交改动的 `desktop/Program.cs`、`desktop/MainWindow.xaml`
+
+Verification:
+- `Parse()` 原有 JSON 夹具
+- 本机管理员桌面：NVIDIA 直读仍在；LHM 列出 RTX 3090；无独立 LHM 进程
+- cargo 测试与 `.\desktop\build.ps1`
+
 # ClockCap 实机功能测试
 
 在当前 Windows 主机上验证同次构建的 WPF 和 Rust CLI。以 Windows 电源方案、驱动偏移读回和 ClockCap 恢复记录作为判定依据。
@@ -51,4 +77,4 @@
 ### LibreHardwareMonitor 温度
 
 - WPF 状态查询在原有读回上补充本机 LibreHardwareMonitor 的只读温度快照。CPU 读数缺失时按传感器类别备用，显卡温度按来源自身 ID 展示。
-- 以本机模拟端点验证 CPU 回退、多显卡同名、热点标签与断线时清除读数。构建并打开桌面 dev。
+- 桌面把 LibreHardwareMonitorLib 打进单文件，经独立 helper 只读 CPU/GPU 温度。构建并打开桌面 dev。无独立 LHM 进程。
