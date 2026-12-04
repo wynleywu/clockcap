@@ -243,125 +243,171 @@
                 </Border>
             </Grid>
 
-            <!-- 等高双栏视图槽位：高级设置视图（同样 266px 卡高，动态字段同行/原位替换零跳动） -->
+            <!-- 等高双栏视图槽位：高级设置视图（214 + 10 + 42 = 266px，与简易视图等高零跳动） -->
             <Grid x:Name="AdvancedView" Grid.Row="1" VerticalAlignment="Center" Visibility="Collapsed">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="16"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="214"/>
+                    <RowDefinition Height="10"/>
+                    <RowDefinition Height="42"/>
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                <!-- 左卡：处理器精确上限 -->
-                <Border Grid.Column="0" Style="{DynamicResource DeviceCard}">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                            <RowDefinition Height="74"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Grid.Row="0">
-                            <TextBlock Text="处理器上限" Style="{DynamicResource CardTitle}"/>
-                            <TextBlock x:Name="CpuReading" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,3,0,0"/>
-                        </StackPanel>
-
-                        <TextBlock x:Name="CpuPolicy" Grid.Row="1" Text="正在读取电源方案…" Style="{DynamicResource MonoSub}"
-                                   TextWrapping="Wrap" VerticalAlignment="Center" MaxHeight="66" TextTrimming="CharacterEllipsis"/>
-
-                        <Grid Grid.Row="2">
+                    <!-- 左卡：处理器精确上限 -->
+                    <Border Grid.Column="0" Style="{DynamicResource DeviceCard}" Height="214" Padding="20,16">
+                        <Grid>
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="34"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
+                                <RowDefinition Height="70"/>
                             </Grid.RowDefinitions>
-                            <!-- 单位与数值同行并排，切百分比时同行展开参考频率，高度恒定 -->
-                            <Grid Grid.Row="0" VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="82"/>
-                                    <ColumnDefinition Width="8"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ComboBox x:Name="CpuMode" SelectedIndex="0" AutomationProperties.Name="CPU 上限单位">
-                                    <ComboBoxItem Content="MHz"/>
-                                    <ComboBoxItem Content="百分比"/>
-                                </ComboBox>
-                                <TextBox x:Name="CpuTarget" Grid.Column="2" Text="2500" MaxLength="5" HorizontalContentAlignment="Right"
-                                         AutomationProperties.Name="CPU 上限数值"/>
-                                <StackPanel x:Name="BaseRow" Grid.Column="3" Orientation="Horizontal" Visibility="Collapsed" Margin="6,0,0,0">
-                                    <TextBlock Text="参考" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                    <TextBox x:Name="CpuBase" Width="68" MaxLength="5" HorizontalContentAlignment="Right"
-                                             AutomationProperties.Name="CPU 参考频率 MHz"/>
-                                </StackPanel>
-                            </Grid>
-                            <Grid Grid.Row="1" VerticalAlignment="Bottom">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="CpuPreview" Text="直接设置 2500 MHz" Style="{DynamicResource MutedText}"
-                                           VerticalAlignment="Center" Margin="0,0,10,0" TextTrimming="CharacterEllipsis"/>
-                                <Button x:Name="CpuApply" Grid.Column="1" Content="应用上限" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False"/>
-                            </Grid>
-                        </Grid>
-                    </Grid>
-                </Border>
+                            <StackPanel Grid.Row="0">
+                                <TextBlock Text="处理器上限" Style="{DynamicResource CardTitle}"/>
+                                <TextBlock x:Name="CpuReading" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
+                            </StackPanel>
 
-                <!-- 右卡：显卡整卡负偏移 -->
-                <Border Grid.Column="2" Style="{DynamicResource DeviceCard}">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                            <RowDefinition Height="74"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Grid.Row="0">
-                            <TextBlock Text="显卡负偏移" Style="{DynamicResource CardTitle}"/>
-                            <TextBlock x:Name="GpuReading" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,3,0,0"/>
-                        </StackPanel>
+                            <TextBlock x:Name="CpuPolicy" Grid.Row="1" Text="正在读取电源方案…" Style="{DynamicResource MonoSub}"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" MaxHeight="52" TextTrimming="CharacterEllipsis"/>
 
-                        <!-- 原位槽位：正常显示下拉选卡；探测失败/为空时原地切换为 UUID 查询 -->
-                        <StackPanel Grid.Row="1" VerticalAlignment="Center">
-                            <Grid Height="32">
-                                <ComboBox x:Name="GpuPicker" DisplayMemberPath="Label" AutomationProperties.Name="选择 GPU"/>
-                                <Grid x:Name="GpuLookupRow" Visibility="Collapsed">
+                            <Grid Grid.Row="2">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="32"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <!-- 单位与数值同行并排，切百分比时同行展开参考频率，高度恒定 -->
+                                <Grid Grid.Row="0" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="82"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="CpuMode" SelectedIndex="0" AutomationProperties.Name="CPU 上限单位">
+                                        <ComboBoxItem Content="MHz"/>
+                                        <ComboBoxItem Content="百分比"/>
+                                    </ComboBox>
+                                    <TextBox x:Name="CpuTarget" Grid.Column="2" Text="2500" MaxLength="5" HorizontalContentAlignment="Right"
+                                             AutomationProperties.Name="CPU 上限数值"/>
+                                    <StackPanel x:Name="BaseRow" Grid.Column="3" Orientation="Horizontal" Visibility="Collapsed" Margin="6,0,0,0">
+                                        <TextBlock Text="参考" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                        <TextBox x:Name="CpuBase" Width="68" MaxLength="5" HorizontalContentAlignment="Right"
+                                                 AutomationProperties.Name="CPU 参考频率 MHz"/>
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Grid.Row="1" VerticalAlignment="Bottom">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="GpuUuid" MaxLength="40" ToolTip="粘贴 ClockCap 记录中的 GPU UUID"
-                                             AutomationProperties.Name="手动查询的 GPU UUID"/>
-                                    <Button x:Name="GpuLookup" Grid.Column="1" Content="查询" Style="{DynamicResource SmallPillButton}"
-                                            Margin="8,0,0,0" IsEnabled="False"/>
+                                    <TextBlock x:Name="CpuPreview" Text="直接设置 2500 MHz" Style="{DynamicResource MutedText}"
+                                               VerticalAlignment="Center" Margin="0,0,10,0" TextTrimming="CharacterEllipsis"/>
+                                    <Button x:Name="CpuApply" Grid.Column="1" Content="应用上限" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False"/>
                                 </Grid>
                             </Grid>
-                            <TextBlock x:Name="GpuPolicy" Text="正在读取图形时钟偏移…" Style="{DynamicResource MonoSub}"
-                                       Margin="0,10,0,0" TextTrimming="CharacterEllipsis"/>
-                        </StackPanel>
+                        </Grid>
+                    </Border>
 
-                        <Grid Grid.Row="2">
+                    <!-- 右卡：显卡整卡负偏移 -->
+                    <Border Grid.Column="2" Style="{DynamicResource DeviceCard}" Height="214" Padding="20,16">
+                        <Grid>
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="34"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
+                                <RowDefinition Height="70"/>
                             </Grid.RowDefinitions>
-                            <Grid Grid.Row="0" VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="时钟偏移" Style="{DynamicResource SecondaryText}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="GpuTarget" Grid.Column="1" Width="88" Text="-100" MaxLength="6"
-                                         HorizontalContentAlignment="Right" AutomationProperties.Name="整卡图形时钟偏移 MHz"/>
-                                <TextBlock Grid.Column="2" Text="MHz" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            <StackPanel Grid.Row="0">
+                                <TextBlock Text="显卡负偏移" Style="{DynamicResource CardTitle}"/>
+                                <TextBlock x:Name="GpuReading" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
+                            </StackPanel>
+
+                            <!-- 原位槽位：正常显示下拉选卡；探测失败/为空时原地切换为 UUID 查询 -->
+                            <StackPanel Grid.Row="1" VerticalAlignment="Center">
+                                <Grid Height="32">
+                                    <ComboBox x:Name="GpuPicker" DisplayMemberPath="Label" AutomationProperties.Name="选择 GPU"/>
+                                    <Grid x:Name="GpuLookupRow" Visibility="Collapsed">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="GpuUuid" MaxLength="40" ToolTip="粘贴 ClockCap 记录中的 GPU UUID"
+                                                 AutomationProperties.Name="手动查询的 GPU UUID"/>
+                                        <Button x:Name="GpuLookup" Grid.Column="1" Content="查询" Style="{DynamicResource SmallPillButton}"
+                                                Margin="8,0,0,0" IsEnabled="False"/>
+                                    </Grid>
+                                </Grid>
+                                <TextBlock x:Name="GpuPolicy" Text="正在读取图形时钟偏移…" Style="{DynamicResource MonoSub}"
+                                           Margin="0,6,0,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+
+                            <Grid Grid.Row="2">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="32"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="时钟偏移" Style="{DynamicResource SecondaryText}" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="GpuTarget" Grid.Column="1" Width="88" Text="-100" MaxLength="6"
+                                             HorizontalContentAlignment="Right" AutomationProperties.Name="整卡图形时钟偏移 MHz"/>
+                                    <TextBlock Grid.Column="2" Text="MHz" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                </Grid>
+                                <Grid Grid.Row="1" VerticalAlignment="Bottom">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="GpuPreview" Text="实际核心频率随负载变化" Style="{DynamicResource MutedText}"
+                                               VerticalAlignment="Center" Margin="0,0,10,0" TextTrimming="CharacterEllipsis"/>
+                                    <Button x:Name="GpuApply" Grid.Column="1" Content="应用偏移" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False"/>
+                                </Grid>
                             </Grid>
-                            <Grid Grid.Row="1" VerticalAlignment="Bottom">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="GpuPreview" Text="实际核心频率随负载变化" Style="{DynamicResource MutedText}"
-                                           VerticalAlignment="Center" Margin="0,0,10,0" TextTrimming="CharacterEllipsis"/>
-                                <Button x:Name="GpuApply" Grid.Column="1" Content="应用偏移" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False"/>
-                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- 底部系统偏好条：开机自启 + 隐藏到托盘图标 -->
+                <Border Grid.Row="2" Background="{DynamicResource Surface}" CornerRadius="12" Padding="20,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="1"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Grid Grid.Column="0" Margin="0,0,18,0" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="开机自启" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
+                                <TextBlock Text="登录后自动启动" Style="{DynamicResource MutedText}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <CheckBox x:Name="AutoStartToggle" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
+                                      VerticalAlignment="Center" AutomationProperties.Name="开机自启"/>
+                        </Grid>
+
+                        <Border Grid.Column="1" Background="{DynamicResource Separator}" Margin="0,10"/>
+
+                        <Grid Grid.Column="2" Margin="18,0,0,0" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="隐藏到托盘" FontSize="13" FontWeight="Medium" Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
+                                <TextBlock Text="关闭窗口时缩入托盘图标" Style="{DynamicResource MutedText}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <CheckBox x:Name="HideToTrayToggle" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
+                                      VerticalAlignment="Center" AutomationProperties.Name="关闭窗口时隐藏到系统托盘"/>
                         </Grid>
                     </Grid>
                 </Border>

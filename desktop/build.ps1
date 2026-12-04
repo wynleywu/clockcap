@@ -1,4 +1,10 @@
-param([string]$OutputDirectory)
+param(
+    [string]$OutputDirectory,
+    [string]$SignThumbprint,
+    [string]$SignPfxPath,
+    [string]$SignPfxPassword,
+    [string]$TimestampUrl = 'http://timestamp.digicert.com'
+)
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
@@ -11,6 +17,46 @@ $compiler = Join-Path $framework 'csc.exe'
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
     throw 'The Windows x64 .NET Framework C# compiler is unavailable.'
 }
+
+function Resolve-SigningCertificate {
+    if ($SignPfxPath) {
+        if (-not (Test-Path -LiteralPath $SignPfxPath -PathType Leaf)) {
+            throw "Signing PFX not found: $SignPfxPath"
+        }
+        $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::Exportable
+        return New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($SignPfxPath, $SignPfxPassword, $flags)
+    }
+    if ($SignThumbprint) {
+        $normalized = ($SignThumbprint -replace '\s', '').ToUpperInvariant()
+        foreach ($storePath in @('Cert:\CurrentUser\My', 'Cert:\LocalMachine\My')) {
+            $found = Get-ChildItem -Path $storePath -ErrorAction SilentlyContinue |
+                Where-Object { $_.Thumbprint -eq $normalized -and $_.HasPrivateKey } |
+                Select-Object -First 1
+            if ($found) { return $found }
+        }
+        throw "Signing certificate with thumbprint '$SignThumbprint' was not found."
+    }
+    return $null
+}
+
+function Invoke-CodeSign {
+    param([string]$FilePath, $Certificate)
+    if ($null -eq $Certificate) { return }
+    $signArgs = @{
+        FilePath      = $FilePath
+        Certificate   = $Certificate
+        HashAlgorithm = 'SHA256'
+    }
+    if ($TimestampUrl) {
+        $signArgs['TimestampServer'] = $TimestampUrl
+    }
+    $result = Set-AuthenticodeSignature @signArgs
+    if ($result.Status -ne 'Valid' -and $result.Status -ne 'UnknownError') {
+        throw "Authenticode signing failed for '$FilePath': $($result.Status) ($($result.StatusMessage))"
+    }
+}
+
+$signingCert = Resolve-SigningCertificate
 
 Push-Location -LiteralPath $repository
 try {
@@ -38,6 +84,7 @@ try {
 
     $cliBinary = Join-Path $repository 'target/x86_64-pc-windows-msvc/release/clockcap.exe'
     $licenseFile = Join-Path $repository 'LICENSE'
+    Invoke-CodeSign -FilePath $cliBinary -Certificate $signingCert
 
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
     foreach ($legacy in @('ClockCap.Desktop.exe', 'clockcap.exe', 'LICENSE')) {
@@ -56,6 +103,8 @@ try {
         "/reference:$(Join-Path $framework 'WPF/WindowsBase.dll')",
         "/reference:$(Join-Path $framework 'System.Xaml.dll')",
         "/reference:$(Join-Path $framework 'System.Web.Extensions.dll')",
+        "/reference:$(Join-Path $framework 'System.Windows.Forms.dll')",
+        "/reference:$(Join-Path $framework 'System.Drawing.dll')",
         "/resource:$(Join-Path $PSScriptRoot 'Theme.xaml'),ClockCap.Theme.xaml",
         "/resource:$(Join-Path $PSScriptRoot 'MainWindow.xaml'),ClockCap.MainWindow.xaml",
         "/resource:$(Join-Path $PSScriptRoot 'ClockCap.ico'),ClockCap.ClockCap.ico",
@@ -63,11 +112,13 @@ try {
         "/resource:$licenseFile,ClockCap.LICENSE",
         (Join-Path $PSScriptRoot 'Bridge.cs'),
         (Join-Path $PSScriptRoot 'Updater.cs'),
+        (Join-Path $PSScriptRoot 'TrayAndStartup.cs'),
         (Join-Path $PSScriptRoot 'Program.cs'),
         $versionFile
     )
     & $compiler @compilerArgs
     if ($LASTEXITCODE -ne 0) { throw "ClockCap desktop build failed ($LASTEXITCODE)." }
+    Invoke-CodeSign -FilePath $desktop -Certificate $signingCert
     Write-Output $desktop
 }
 finally {

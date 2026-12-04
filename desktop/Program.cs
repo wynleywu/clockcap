@@ -187,33 +187,56 @@ namespace ClockCapDesktop
         }
 
         [STAThread]
-        private static int Main()
+        private static int Main(string[] args)
         {
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
-            CrashLog.Write("start render=" + RenderOptions.ProcessRenderMode);
-            try
+            bool autoStarted = args != null && args.Any(arg => String.Equals(arg, "--autostart", StringComparison.OrdinalIgnoreCase));
+            CrashLog.Write("start render=" + RenderOptions.ProcessRenderMode + " autostart=" + autoStarted);
+            Dashboard dashboard = null;
+            using (var singleInstance = new SingleInstance())
             {
-                var app = new Application();
-                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
-                app.DispatcherUnhandledException += (sender, args) =>
+                if (!singleInstance.TryAcquire(() =>
                 {
-                    CrashLog.Write("dispatcher " + args.Exception);
-                    MessageBox.Show(args.Exception.Message, "ClockCap 发生错误", MessageBoxButton.OK, MessageBoxImage.Error);
-                    args.Handled = true;
-                };
-                app.Resources.MergedDictionaries.Add((ResourceDictionary)Load("Theme.xaml"));
-                var window = (Window)Load("MainWindow.xaml");
-                ApplyWindowIcon(window);
-                window.SourceInitialized += (sender, args) => NativeTheme.EnableDarkTitleBar(window);
-                window.Closed += (sender, args) => CrashLog.Write("window closed");
-                new Dashboard(window).Attach();
-                return app.Run(window);
-            }
-            catch (Exception error)
-            {
-                CrashLog.Write("startup " + error);
-                MessageBox.Show(error.Message, "ClockCap 启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
-                return 1;
+                    if (dashboard != null) dashboard.ActivateFromOtherInstance();
+                }))
+                {
+                    return 0;
+                }
+
+                try
+                {
+                    StartupManager.SyncPathIfEnabled();
+                    DesktopSettings settings = DesktopSettings.Load();
+
+                    var app = new Application();
+                    app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                    app.DispatcherUnhandledException += (sender, eventArgs) =>
+                    {
+                        CrashLog.Write("dispatcher " + eventArgs.Exception);
+                        MessageBox.Show(eventArgs.Exception.Message, "ClockCap 发生错误", MessageBoxButton.OK, MessageBoxImage.Error);
+                        eventArgs.Handled = true;
+                    };
+                    app.Resources.MergedDictionaries.Add((ResourceDictionary)Load("Theme.xaml"));
+                    var window = (Window)Load("MainWindow.xaml");
+                    ApplyWindowIcon(window);
+                    window.SourceInitialized += (sender, eventArgs) => NativeTheme.EnableDarkTitleBar(window);
+                    window.Closed += (sender, eventArgs) => CrashLog.Write("window closed");
+                    dashboard = new Dashboard(window, settings, singleInstance);
+                    dashboard.Attach();
+
+                    if (autoStarted && settings.HideToTray)
+                    {
+                        dashboard.StartSilentBackground();
+                        return app.Run();
+                    }
+                    return app.Run(window);
+                }
+                catch (Exception error)
+                {
+                    CrashLog.Write("startup " + error);
+                    MessageBox.Show(error.Message, "ClockCap 启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                    return 1;
+                }
             }
         }
 
@@ -304,10 +327,16 @@ namespace ClockCapDesktop
     {
         private readonly Window window;
         private readonly bool administrator;
+        private readonly DesktopSettings settings;
+        private readonly SingleInstance singleInstance;
+        private TrayHost tray;
         private Snapshot current = new Snapshot();
         private bool busy;
         private bool rendering;
         private bool closing;
+        private bool forceExit;
+        private bool initialized;
+        private bool updatingPreferenceControls;
         private string notice;
         private string homeGpuUuid;
         private string homeGpuBaseUuid;
@@ -329,9 +358,11 @@ namespace ClockCapDesktop
             }
         }
 
-        internal Dashboard(Window window)
+        internal Dashboard(Window window, DesktopSettings settings, SingleInstance singleInstance)
         {
             this.window = window;
+            this.settings = settings ?? new DesktopSettings();
+            this.singleInstance = singleInstance;
             using (var identity = WindowsIdentity.GetCurrent())
                 administrator = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         }
@@ -359,11 +390,50 @@ namespace ClockCapDesktop
 
         internal void Attach()
         {
-            window.Loaded += async (sender, args) => { CrashLog.Write("loaded"); await Refresh(true); StartBackgroundUpdateCheck(); };
-            window.Closing += (sender, args) => { if (busy) args.Cancel = true; };
-            window.Closed += (sender, args) => { closing = true; };
+            tray = new TrayHost(
+                () => window.Dispatcher.BeginInvoke((Action)ShowAndActivate),
+                () => window.Dispatcher.BeginInvoke((Action)ExitApplication));
+            tray.Visible = settings.HideToTray;
+
+            SyncPreferenceControls();
+
+            window.Loaded += async (sender, args) =>
+            {
+                CrashLog.Write("loaded");
+                if (!initialized)
+                {
+                    initialized = true;
+                    await Refresh(true);
+                    StartBackgroundUpdateCheck();
+                }
+            };
+            window.Closing += (sender, args) =>
+            {
+                if (busy)
+                {
+                    args.Cancel = true;
+                    return;
+                }
+                if (!forceExit && settings.HideToTray)
+                {
+                    args.Cancel = true;
+                    window.Hide();
+                    return;
+                }
+                closing = true;
+            };
+            window.Closed += (sender, args) =>
+            {
+                closing = true;
+                DisposeTray();
+                if (Application.Current != null) Application.Current.Shutdown();
+            };
             Ui<Button>("AdvancedButton").Click += (sender, args) => ToggleAdvancedView();
             Ui<Button>("UpdateButton").Click += (sender, args) => ApplyReadyUpdate();
+            Ui<CheckBox>("AutoStartToggle").Checked += (sender, args) => OnAutoStartChanged(true);
+            Ui<CheckBox>("AutoStartToggle").Unchecked += (sender, args) => OnAutoStartChanged(false);
+            Ui<CheckBox>("HideToTrayToggle").Checked += (sender, args) => OnHideToTrayChanged(true);
+            Ui<CheckBox>("HideToTrayToggle").Unchecked += (sender, args) => OnHideToTrayChanged(false);
             foreach (string name in new[] { "HomeCpuCheck", "HomeGpuCheck" })
             {
                 Ui<CheckBox>(name).Checked += (sender, args) => Controls();
@@ -401,6 +471,101 @@ namespace ClockCapDesktop
             Ui<Button>("GpuDismiss").Click += async (sender, args) => await DismissGpu();
         }
 
+        internal void StartSilentBackground()
+        {
+            if (initialized) return;
+            initialized = true;
+            CrashLog.Write("autostart silent tray");
+            window.Dispatcher.BeginInvoke((Action)(async () =>
+            {
+                await Refresh(false);
+                StartBackgroundUpdateCheck();
+            }));
+        }
+
+        internal void ActivateFromOtherInstance()
+        {
+            if (closing) return;
+            window.Dispatcher.BeginInvoke((Action)ShowAndActivate);
+        }
+
+        private void ShowAndActivate()
+        {
+            if (closing) return;
+            if (!window.IsVisible) window.Show();
+            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+            window.Activate();
+            window.Topmost = true;
+            window.Topmost = false;
+            window.Focus();
+        }
+
+        private void ExitApplication()
+        {
+            if (busy)
+            {
+                ShowAndActivate();
+                Text("StatusLine", "正在执行硬件操作，请稍候再退出");
+                return;
+            }
+            forceExit = true;
+            closing = true;
+            DisposeTray();
+            if (window.IsVisible)
+            {
+                window.Close();
+            }
+            else if (Application.Current != null)
+            {
+                Application.Current.Shutdown();
+            }
+        }
+
+        private void DisposeTray()
+        {
+            if (tray != null)
+            {
+                tray.Dispose();
+                tray = null;
+            }
+        }
+
+        private void SyncPreferenceControls()
+        {
+            updatingPreferenceControls = true;
+            try
+            {
+                Ui<CheckBox>("AutoStartToggle").IsChecked = StartupManager.IsEnabled();
+                Ui<CheckBox>("HideToTrayToggle").IsChecked = settings.HideToTray;
+            }
+            finally
+            {
+                updatingPreferenceControls = false;
+            }
+        }
+
+        private void OnAutoStartChanged(bool enabled)
+        {
+            if (updatingPreferenceControls) return;
+            string error;
+            if (!StartupManager.SetEnabled(enabled, out error))
+            {
+                SyncPreferenceControls();
+                Text("StatusLine", error ?? "开机自启设置失败");
+                return;
+            }
+            Text("StatusLine", enabled ? "已开启开机自启" : "已关闭开机自启");
+        }
+
+        private void OnHideToTrayChanged(bool enabled)
+        {
+            if (updatingPreferenceControls) return;
+            settings.HideToTray = enabled;
+            settings.Save();
+            if (tray != null) tray.Visible = enabled;
+            Text("StatusLine", enabled ? "关闭窗口时将隐藏到系统托盘" : "已关闭托盘驻留");
+        }
+
         private void ToggleAdvancedView()
         {
             bool open = Ui<FrameworkElement>("AdvancedView").Visibility != Visibility.Visible;
@@ -434,8 +599,14 @@ namespace ClockCapDesktop
                 Text("StatusLine", error ?? "更新未能启动");
                 return;
             }
+            forceExit = true;
             closing = true;
-            window.Close();
+            DisposeTray();
+            if (singleInstance != null) singleInstance.Dispose();
+            if (window.IsVisible)
+                window.Close();
+            else if (Application.Current != null)
+                Application.Current.Shutdown();
         }
 
         private void CopyText(string value, string feedback)
@@ -465,7 +636,11 @@ namespace ClockCapDesktop
                     Verb = "runas",
                     WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory
                 };
+                if (singleInstance != null) singleInstance.Dispose();
                 Process.Start(start);
+                forceExit = true;
+                closing = true;
+                DisposeTray();
                 window.Close();
             }
             catch (Win32Exception)
