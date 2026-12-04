@@ -278,6 +278,7 @@ namespace ClockCapDesktop
         internal Data Cpu;
         internal Data Gpu;
         internal Data GpuCurve;
+        internal LibreTemperatures Libre;
         internal string GpuUuid;
         internal string ProbeError;
         internal string CpuError;
@@ -296,6 +297,7 @@ namespace ClockCapDesktop
                 Bridge.IsUuid(selected) ? "dashboard --json --gpu " + selected : "dashboard --json",
                 "dashboard",
                 out snapshot.ProbeError);
+            snapshot.Libre = LibreTemperatures.Read();
             if (report == null) return snapshot;
             snapshot.Probe = Bridge.Object(report, "probe");
             snapshot.ProbeError = snapshot.Probe == null ? "桌面界面无法读取探测结果。" : null;
@@ -448,6 +450,11 @@ namespace ClockCapDesktop
             Ui<Button>("CpuRecoveryDeviceButton").Click += (sender, args) => CopyText(currentCpuSchemeFull, "已复制活动电源方案 GUID");
             Ui<Button>("RecoveryDeviceButton").Click += (sender, args) => CopyText(currentGpuUuidFull, "已复制完整 GPU UUID");
             Ui<Button>("RecoveryPstatesButton").Click += (sender, args) => ShowPstatesDialog();
+            Ui<Button>("LibreGpuTemperatures").Click += (sender, args) => {
+                if (gpuStatusCurrent && current.Libre != null && current.Libre.Gpus.Length != 0)
+                    AppDialog.Info(window, "LibreHardwareMonitor · 显卡温度",
+                        String.Join(Environment.NewLine, current.Libre.Gpus), false);
+            };
             Ui<ComboBox>("GpuPicker").SelectionChanged += async (sender, args) => {
                 if (rendering || busy) return;
                 var selected = Selection;
@@ -716,10 +723,12 @@ namespace ClockCapDesktop
                 var cpu = Bridge.Object(current.Probe, "cpu");
                 string cpuName = Bridge.Text(cpu, "name") ?? "未读取到处理器";
                 Text("HomeCpuName", cpuName);
-                Text("HomeGpuName", Selection == null ? "未读取到 NVIDIA 显卡" : Selection.Name);
-                string cpuTemperature = gpuStatusCurrent && Bridge.Number(cpu, "package_temperature_celsius").HasValue
-                    ? TemperatureText("封装温度", cpu, "package_temperature_celsius")
-                    : TemperatureText("最高核心温度", cpu, "hottest_core_celsius");
+                var libre = gpuStatusCurrent ? current.Libre : null;
+                bool libreGpuPresent = libre != null && libre.Gpus.Length != 0;
+                Text("HomeGpuName", Selection == null ? (libreGpuPresent ? "LibreHardwareMonitor 监测" : "未读取到 NVIDIA 显卡") : Selection.Name);
+                string cpuTemperature = TemperatureText("封装温度", cpu, "package_temperature_celsius")
+                    ?? TemperatureText("最高核心温度", cpu, "hottest_core_celsius")
+                    ?? (libre == null || libre.Cpu == null ? "温度暂不可用" : libre.Cpu + " · LHM");
                 Text("HomeCpuTemperature", cpuTemperature);
                 Text("CpuRecoveryTemperature", cpuTemperature);
                 int? cpuTurbo = Bridge.Number(cpu, "max_turbo_mhz");
@@ -734,9 +743,13 @@ namespace ClockCapDesktop
                 var measured = Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
                     .FirstOrDefault(entry => current.GpuUuid != null
                         && String.Equals(Bridge.Text(entry, "uuid"), current.GpuUuid, StringComparison.OrdinalIgnoreCase));
-                string gpuTemperature = TemperatureText("核心温度", measured, "temperature_celsius");
+                string gpuTemperature = TemperatureText("核心温度", measured, "temperature_celsius") ?? "温度暂不可用";
                 Text("HomeGpuTemperature", gpuTemperature);
                 Text("GpuRecoveryTemperature", gpuTemperature);
+                Visible("HomeGpuTemperature", Selection != null || !libreGpuPresent);
+                Visible("LibreGpuTemperatures", libreGpuPresent);
+                Text("LibreGpuSummary", !libreGpuPresent ? "" : libre.Gpus.Length == 1
+                    ? "LHM · " + libre.Gpus[0] : "查看 " + libre.Gpus.Length + " 张显卡温度 · LHM");
                 int? measuredCore = Bridge.Number(measured, "core_mhz");
                 int? driverPlatform = Bridge.Number(current.GpuCurve, "driver_mhz");
                 int? maxCore = Bridge.Number(measured, "max_core_mhz");
@@ -766,7 +779,7 @@ namespace ClockCapDesktop
         private string TemperatureText(string label, Data device, string field)
         {
             int? celsius = gpuStatusCurrent ? Bridge.Number(device, field) : null;
-            return celsius.HasValue ? label + " " + celsius.Value.ToString(CultureInfo.InvariantCulture) + " °C" : "温度暂不可用";
+            return celsius.HasValue ? label + " " + celsius.Value.ToString(CultureInfo.InvariantCulture) + " °C" : null;
         }
 
         private static string MHz(int? value) { return value.HasValue ? value.Value.ToString("N0", CultureInfo.InvariantCulture) + " MHz" : "—"; }

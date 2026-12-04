@@ -160,6 +160,11 @@
                                     <TextBlock x:Name="HomeGpuName" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
                                     <TextBlock x:Name="HomeGpuTemperature" Text="温度正在读取…" Style="{DynamicResource SecondaryText}"
                                                Margin="0,3,0,0" ToolTip="所选显卡的核心温度"/>
+                                    <Button x:Name="LibreGpuTemperatures" Style="{DynamicResource TextLinkButton}"
+                                            Visibility="Collapsed" HorizontalAlignment="Left" Padding="0,0" Margin="0,3,0,0"
+                                            ToolTip="查看 LibreHardwareMonitor 的只读显卡温度">
+                                        <TextBlock x:Name="LibreGpuSummary" TextTrimming="CharacterEllipsis"/>
+                                    </Button>
                                 </StackPanel>
                                 <CheckBox x:Name="HomeGpuCheck" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
                                           VerticalAlignment="Top" AutomationProperties.Name="启用显卡按比例降频"/>
