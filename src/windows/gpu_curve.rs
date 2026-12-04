@@ -6,6 +6,7 @@ use std::ptr::null_mut;
 use std::sync::OnceLock;
 
 use super::nvml::{Device, Library, PciInfo};
+use super::shared_memory::{OwnedHandle, ReadMapping, word};
 
 type Handle = *mut c_void;
 type Query = unsafe extern "C" fn(u32) -> *const c_void;
@@ -100,12 +101,6 @@ pub(crate) fn ensure_write_safe(device: &Device<'_>) -> Result<(), String> {
         return Err(format!("GPU curve conflict check unavailable: {error}"));
     }
     Ok(())
-}
-
-fn word(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        bytes.get(offset..offset + 4)?.try_into().ok()?,
-    ))
 }
 
 fn valid_point(previous: Option<&Point>, uv: u32, khz: u32) -> bool {
@@ -229,10 +224,6 @@ fn init_nvapi() -> Result<Query, String> {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> Handle;
-    fn MapViewOfFile(mapping: Handle, access: u32, high: u32, low: u32, len: usize) -> *const u8;
-    fn UnmapViewOfFile(view: *const u8) -> i32;
-    fn CloseHandle(handle: Handle) -> i32;
     fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> Handle;
     fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
     fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
@@ -261,7 +252,7 @@ fn afterburner_running() -> Result<bool, String> {
             std::io::Error::last_os_error()
         ));
     }
-    let snapshot = Mapping(snapshot);
+    let snapshot = OwnedHandle(snapshot);
     // SAFETY: All-zero field values are valid for PROCESSENTRY32W before setting dwSize.
     let mut entry: ProcessEntry = unsafe { std::mem::zeroed() };
     entry.size = size_of::<ProcessEntry>() as u32;
@@ -281,56 +272,17 @@ fn afterburner_running() -> Result<bool, String> {
     }
 }
 
-struct Mapping(Handle);
-
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        // SAFETY: This object owns the native mapping handle.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-impl Mapping {
-    fn read(&self, len: usize) -> Result<Vec<u8>, String> {
-        // SAFETY: The handle is live. Windows validates that len fits the read-only view.
-        let view = unsafe { MapViewOfFile(self.0, 4, 0, 0, len) };
-        if view.is_null() {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        // The producer can update asynchronously. Copy twice using volatile reads and
-        // reject a changing snapshot instead of interpreting a partially updated curve.
-        let copy = || {
-            (0..len)
-                .map(|i| unsafe { view.add(i).read_volatile() })
-                .collect::<Vec<_>>()
-        };
-        let first = copy();
-        let stable = first == copy();
-        // SAFETY: view is the exact live base address returned above.
-        unsafe { UnmapViewOfFile(view) };
-        if stable {
-            Ok(first)
-        } else {
-            Err("Afterburner curve changed during read".into())
-        }
-    }
-}
-
 fn read_afterburner(pci: &PciInfo) -> Result<Vec<Point>, String> {
     let mut mapping = None;
     for name in ["MACMSharedMemory", r"Global\MACMSharedMemory"] {
-        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
-        // SAFETY: The name is nul-terminated. FILE_MAP_READ grants only read access.
-        let handle = unsafe { OpenFileMappingW(4, 0, wide.as_ptr()) };
-        if !handle.is_null() {
-            if mapping.replace(Mapping(handle)).is_some() {
-                return Err("Multiple Afterburner control mappings are visible".into());
+        match ReadMapping::open(name) {
+            Ok(handle) => {
+                if mapping.replace(handle).is_some() {
+                    return Err("Multiple Afterburner control mappings are visible".into());
+                }
             }
-        } else {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(2) {
-                return Err(format!("Cannot read Afterburner control state: {error}"));
-            }
+            Err(error) if error.raw_os_error() == Some(2) => {}
+            Err(error) => return Err(format!("Cannot read Afterburner control state: {error}")),
         }
     }
     let Some(mapping) = mapping else {
@@ -340,7 +292,12 @@ fn read_afterburner(pci: &PciInfo) -> Result<Vec<Point>, String> {
             Ok(Vec::new())
         };
     };
-    let header = mapping.read(MACM_HEADER_SIZE)?;
+    let read = |size| {
+        mapping
+            .read(size)
+            .map_err(|error| format!("Cannot read Afterburner control state: {error}"))
+    };
+    let header = read(MACM_HEADER_SIZE)?;
     let header_len = word(&header, 8).unwrap() as usize;
     let count = word(&header, 12).unwrap() as usize;
     let stride = word(&header, 16).unwrap() as usize;
@@ -352,7 +309,7 @@ fn read_afterburner(pci: &PciInfo) -> Result<Vec<Point>, String> {
     {
         return Err("Unsupported Afterburner control state layout".into());
     }
-    let data = mapping.read(header_len + count * stride)?;
+    let data = read(header_len + count * stride)?;
     if data[..MACM_HEADER_SIZE] != header {
         return Err("Afterburner control state changed during read".into());
     }

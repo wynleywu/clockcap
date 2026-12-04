@@ -35,3 +35,9 @@
 | 首页组合写入和负载效果 | 本轮未执行。 |
 
 本地执行日志位于 `target/desktop-functional-test/hardware-test.log`。
+
+## 温度显示
+
+- Rust 探针读取 NVIDIA 核心温度和 Core Temp 发布的最高有效 CPU 核心温度，沿用可选硬件读数与 GPU UUID。NVIDIA 回退复用现有整卡枚举查询。
+- WPF 在正常卡片和恢复卡片使用同一快照显示摄氏温度。缺失时显示「温度暂不可用」。沿用现有刷新和读回流程。
+- 对照实机 NVIDIA 读数，验证 CPU 模拟共享内存及缺失路径，运行仓库验证命令与 WPF 构建。

@@ -13,6 +13,8 @@
 
 ## 状态与操作
 
+首页的处理器和显卡卡片在启动、刷新及操作后读回时显示摄氏温度。显卡显示所选 NVIDIA 设备的核心温度。处理器显示 [Core Temp](https://www.alcpu.com/CoreTemp/) 正在运行时共享的最高核心温度。设备或传感器无法读取时显示「温度暂不可用」。
+
 WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方案和选中 GPU 的偏移与恢复记录。写入完成后会再次调用该命令并确认配置值。单独的 `probe --json`、`cpu status --json` 和 `gpu offset status` 仍可供终端使用。实测负载频率另见 [CPU 实机记录](../README.md#实机记录) 和 [GPU 兼容表](gpu-compatibility.md)。
 
 硬件写入和恢复仍由 Rust CLI 执行。只读命令超时 30 秒，写入命令超时 60 秒；超时后结束 CLI 进程并等待退出。CPU 与 GPU 写入都需要以管理员身份启动桌面程序。桌面使用软件渲染，避免与 NVML 共用 GPU 驱动时窗口消失。`dashboard` 在同一次 CLI 进程内复用一个 NVML 会话，并且不在退出前调用 `nvmlShutdown`。窗口不再每 5 秒自动刷新，请用「刷新状态」或写入完成后的自动读回。异常会写入 `%LOCALAPPDATA%\ClockCap\desktop.log`。CPU 恢复通过 `--if-scheme <GUID>` 核对原先显示的临时电源方案。GPU 恢复及结束恢复通过 `--if-record <ID>` 核对记录身份。两种检查都在恢复锁内进行。记录已变化时，刷新状态后再选择操作。

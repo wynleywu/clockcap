@@ -119,6 +119,7 @@ pub(crate) struct Nvml {
     device_uuid: DeviceName,
     clock_info: ClockInfo,
     max_clock_info: Option<ClockInfo>,
+    temperature: Option<ClockInfo>,
     pci_info: Option<ReadPciInfo>,
     read_offsets: ClockOffsets,
     write_offsets: Option<ClockOffsets>,
@@ -150,6 +151,10 @@ impl Nvml {
                 .symbol(c"nvmlDeviceGetMaxClockInfo")
                 .ok()
                 .map(|address| transmute::<*const c_void, ClockInfo>(address));
+            let temperature = library
+                .symbol(c"nvmlDeviceGetTemperature")
+                .ok()
+                .map(|address| transmute::<*const c_void, ClockInfo>(address));
             let read_offsets: ClockOffsets =
                 transmute(library.symbol(c"nvmlDeviceGetClockOffsets")?);
             let write_offsets = library
@@ -167,6 +172,7 @@ impl Nvml {
                 device_uuid,
                 clock_info,
                 max_clock_info,
+                temperature,
                 pci_info: library
                     .symbol(c"nvmlDeviceGetPciInfo_v3")
                     .ok()
@@ -243,6 +249,15 @@ pub(crate) struct Device<'a> {
 }
 
 impl Device<'_> {
+    pub(crate) fn temperature_celsius(&self) -> Option<u32> {
+        const NVML_TEMPERATURE_GPU: u32 = 0;
+        let read = self.nvml.temperature?;
+        let mut celsius = 0;
+        // SAFETY: The live device and writable Celsius output match the NVML signature.
+        let status = unsafe { read(self.handle, NVML_TEMPERATURE_GPU, &mut celsius) };
+        (status == 0 && celsius <= 150).then_some(celsius)
+    }
+
     pub(crate) fn name(&self) -> Result<String, String> {
         self.nvml.read_string("Read GPU name", |buffer, len| {
             // SAFETY: The device is tied to the live NVML session and the buffer

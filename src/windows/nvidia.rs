@@ -8,7 +8,7 @@ use super::nvml::{CLOCK_GRAPHICS, CLOCK_MEM, Nvml};
 use crate::NvidiaGpu;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const QUERY: &str = "--query-gpu=uuid,driver_version,clocks.gr,clocks.mem,name";
+const QUERY: &str = "--query-gpu=uuid,driver_version,clocks.gr,clocks.mem,temperature.gpu,name";
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -58,6 +58,7 @@ fn gpus_from_nvml(nvml: &Nvml) -> Result<Vec<NvidiaGpu>, String> {
             core_mhz: device.clock_mhz(CLOCK_GRAPHICS)?,
             max_core_mhz: device.max_clock_mhz(CLOCK_GRAPHICS).unwrap_or(None),
             memory_mhz: device.clock_mhz(CLOCK_MEM)?,
+            temperature_celsius: device.temperature_celsius(),
         });
     }
     Ok(gpus)
@@ -115,10 +116,10 @@ fn parse_gpus(output: &str) -> Result<Vec<NvidiaGpu>, String> {
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
-            // The four fields before the name have no commas. Keep the entire name
+            // The five fields before the name have no commas. Keep the entire name
             // so a comma in a device name cannot shift the clock columns.
-            let fields: Vec<_> = line.splitn(5, ',').map(str::trim).collect();
-            let [uuid, driver, core, memory, name] = fields.as_slice() else {
+            let fields: Vec<_> = line.splitn(6, ',').map(str::trim).collect();
+            let [uuid, driver, core, memory, temperature, name] = fields.as_slice() else {
                 return Err("Unexpected nvidia-smi GPU query format".into());
             };
             if !uuid.starts_with("GPU-") || driver.is_empty() || name.is_empty() {
@@ -131,6 +132,7 @@ fn parse_gpus(output: &str) -> Result<Vec<NvidiaGpu>, String> {
                 core_mhz: parse_clock(core)?,
                 max_core_mhz: None,
                 memory_mhz: parse_clock(memory)?,
+                temperature_celsius: temperature.parse::<u32>().ok().filter(|&c| c <= 150),
             })
         })
         .collect()
@@ -152,20 +154,22 @@ mod tests {
 
     #[test]
     fn reads_multiple_gpus_and_unavailable_clocks() {
-        let data = "GPU-a, 610.88, 210, 405, NVIDIA GeForce RTX 3090\r\n\
-                    GPU-b, 610.88, [N/A], 800, \"Adapter, B\"\r\n";
+        let data = "GPU-a, 610.88, 210, 405, 36, NVIDIA GeForce RTX 3090\r\n\
+                    GPU-b, 610.88, [N/A], 800, [N/A], \"Adapter, B\"\r\n";
         let gpus = parse_gpus(data).unwrap();
         assert_eq!(gpus.len(), 2);
         assert_eq!(gpus[0].core_mhz, Some(210));
+        assert_eq!(gpus[0].temperature_celsius, Some(36));
         assert_eq!(gpus[1].name, "Adapter, B");
         assert_eq!(gpus[1].core_mhz, None);
         assert_eq!(gpus[1].memory_mhz, Some(800));
+        assert_eq!(gpus[1].temperature_celsius, None);
     }
 
     #[test]
     fn rejects_malformed_output_instead_of_reporting_fake_clocks() {
         assert!(parse_gpus("GPU-a, 610.88, 210").is_err());
-        assert!(parse_gpus("GPU-a, 610.88, unknown, 405, Adapter").is_err());
+        assert!(parse_gpus("GPU-a, 610.88, unknown, 405, 36, Adapter").is_err());
     }
 
     #[test]
@@ -177,6 +181,7 @@ mod tests {
             core_mhz: Some(210),
             max_core_mhz: Some(1980),
             memory_mhz: Some(405),
+            temperature_celsius: Some(36),
         }]);
         let selected = select_probe(nvml, Err("smi missing".into())).unwrap();
         assert_eq!(selected[0].name, "NVML GPU");
@@ -184,7 +189,7 @@ mod tests {
 
     #[test]
     fn smi_is_used_when_nvml_fails() {
-        let smi = parse_gpus("GPU-a, 610.88, 210, 405, Adapter").unwrap();
+        let smi = parse_gpus("GPU-a, 610.88, 210, 405, 36, Adapter").unwrap();
         let selected = select_probe(Err("nvml missing".into()), Ok(smi)).unwrap();
         assert_eq!(selected[0].name, "Adapter");
     }

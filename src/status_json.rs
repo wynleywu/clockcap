@@ -42,10 +42,11 @@ pub(super) fn print_dashboard(report: DashboardReport) -> ExitCode {
 
 fn probe_json(report: &ProbeReport) -> String {
     let cpu = nullable(report.cpu.as_ref().ok().map(|cpu| format!(
-        "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"max_turbo_mhz\":{},\"sampled_logical_processors\":{}}}",
+        "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"max_turbo_mhz\":{},\"sampled_logical_processors\":{},\"hottest_core_celsius\":{}}}",
         nullable(cpu.name.as_deref().map(quote)), cpu.reported_mhz.start(), cpu.reported_mhz.end(),
         nullable(cpu.max_turbo_mhz.map(|mhz| mhz.to_string())),
-        cpu.sampled_logical_processors
+        cpu.sampled_logical_processors,
+        nullable(cpu.hottest_core_celsius.map(|celsius| celsius.to_string()))
     )));
     let cpu_error = nullable(report.cpu.as_ref().err().map(|error| quote(error)));
     let adapters = report
@@ -57,11 +58,12 @@ fn probe_json(report: &ProbeReport) -> String {
     let nvidia =
         nullable(report.nvidia_gpus.as_ref().ok().map(|gpus| {
             let entries = gpus.iter().map(|gpu| format!(
-            "{{\"name\":{},\"uuid\":{},\"driver\":{},\"core_mhz\":{},\"max_core_mhz\":{},\"memory_mhz\":{}}}",
+            "{{\"name\":{},\"uuid\":{},\"driver\":{},\"core_mhz\":{},\"max_core_mhz\":{},\"memory_mhz\":{},\"temperature_celsius\":{}}}",
             quote(&gpu.name), quote(&gpu.uuid), quote(&gpu.driver_version),
             nullable(gpu.core_mhz.map(|mhz| mhz.to_string())),
             nullable(gpu.max_core_mhz.map(|mhz| mhz.to_string())),
-            nullable(gpu.memory_mhz.map(|mhz| mhz.to_string()))
+            nullable(gpu.memory_mhz.map(|mhz| mhz.to_string())),
+            nullable(gpu.temperature_celsius.map(|celsius| celsius.to_string()))
         )).collect::<Vec<_>>().join(",");
             format!("[{entries}]")
         }));
@@ -259,6 +261,7 @@ mod tests {
                     sampled_logical_processors: 1,
                     reported_mhz: 3700..=3700,
                     max_turbo_mhz: Some(5300),
+                    hottest_core_celsius: Some(55),
                 }),
                 windows_display_adapters: vec!["Adapter".into()],
                 nvidia_gpus: Ok(vec![NvidiaGpu {
@@ -268,6 +271,7 @@ mod tests {
                     core_mhz: Some(1710),
                     max_core_mhz: Some(1980),
                     memory_mhz: Some(9751),
+                    temperature_celsius: Some(39),
                 }]),
             },
             cpu: Ok(CpuStatus {

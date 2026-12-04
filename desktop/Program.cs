@@ -381,6 +381,8 @@ namespace ClockCapDesktop
                 var selected = Selection;
                 string uuid = selected == null ? null : selected.Uuid;
                 if (uuid == current.GpuUuid) return;
+                Text("HomeGpuTemperature", "温度正在读取…");
+                Text("GpuRecoveryTemperature", "温度正在读取…");
                 await Refresh(true);
             };
             Ui<ComboBox>("CpuMode").SelectionChanged += (sender, args) => Controls();
@@ -509,6 +511,9 @@ namespace ClockCapDesktop
                 string cpuName = Bridge.Text(cpu, "name") ?? "未读取到处理器";
                 Text("HomeCpuName", cpuName);
                 Text("HomeGpuName", Selection == null ? "未读取到 NVIDIA 显卡" : Selection.Name);
+                string cpuTemperature = TemperatureText("最高核心温度", cpu, "hottest_core_celsius");
+                Text("HomeCpuTemperature", cpuTemperature);
+                Text("CpuRecoveryTemperature", cpuTemperature);
                 int? cpuTurbo = Bridge.Number(cpu, "max_turbo_mhz");
                 string baseRange = Range(Bridge.Number(cpu, "minimum_mhz"), Bridge.Number(cpu, "maximum_mhz"));
                 Text("CpuReading", cpuTurbo.HasValue ? "睿频 " + MHz(cpuTurbo) + " · 基准 " + baseRange : "基准 " + baseRange);
@@ -519,7 +524,11 @@ namespace ClockCapDesktop
                             + " / DC " + Cap(Bridge.Number(row as Data, "dc_mhz")))));
 
                 var measured = Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
-                    .FirstOrDefault(entry => Bridge.Text(entry, "uuid") == current.GpuUuid);
+                    .FirstOrDefault(entry => current.GpuUuid != null
+                        && String.Equals(Bridge.Text(entry, "uuid"), current.GpuUuid, StringComparison.OrdinalIgnoreCase));
+                string gpuTemperature = TemperatureText("核心温度", measured, "temperature_celsius");
+                Text("HomeGpuTemperature", gpuTemperature);
+                Text("GpuRecoveryTemperature", gpuTemperature);
                 int? measuredCore = Bridge.Number(measured, "core_mhz");
                 int? driverPlatform = Bridge.Number(current.GpuCurve, "driver_mhz");
                 int? maxCore = Bridge.Number(measured, "max_core_mhz");
@@ -544,6 +553,12 @@ namespace ClockCapDesktop
                     DateTime.Now.ToString("HH:mm:ss")));
             }
             finally { rendering = false; }
+        }
+
+        private string TemperatureText(string label, Data device, string field)
+        {
+            int? celsius = gpuStatusCurrent ? Bridge.Number(device, field) : null;
+            return celsius.HasValue ? label + " " + celsius.Value.ToString(CultureInfo.InvariantCulture) + " °C" : "温度暂不可用";
         }
 
         private static string MHz(int? value) { return value.HasValue ? value.Value.ToString("N0", CultureInfo.InvariantCulture) + " MHz" : "—"; }

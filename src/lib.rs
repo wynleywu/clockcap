@@ -20,6 +20,7 @@ pub struct Cpu {
     pub sampled_logical_processors: usize,
     pub reported_mhz: RangeInclusive<u32>,
     pub max_turbo_mhz: Option<u32>,
+    pub hottest_core_celsius: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -30,6 +31,7 @@ pub struct NvidiaGpu {
     pub core_mhz: Option<u32>,
     pub max_core_mhz: Option<u32>,
     pub memory_mhz: Option<u32>,
+    pub temperature_celsius: Option<u32>,
 }
 
 #[derive(Debug)]

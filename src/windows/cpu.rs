@@ -3,10 +3,20 @@ use std::ffi::c_void;
 use std::mem::size_of_val;
 use std::ptr::null;
 
+use super::shared_memory::{ReadMapping, word};
 use crate::Cpu;
 
 const PROCESSOR_INFORMATION: i32 = 11;
 const ALL_PROCESSOR_GROUPS: u16 = 0xffff;
+const MAX_CORES: usize = 256;
+const MAX_PACKAGES: usize = 128;
+// Core Temp's public CoreTempSharedDataEx layout uses four-byte alignment.
+const TJ_MAX: usize = MAX_CORES * 4;
+const CORE_COUNT: usize = TJ_MAX + MAX_PACKAGES * 4;
+const PACKAGE_COUNT: usize = CORE_COUNT + 4;
+const TEMPERATURES: usize = PACKAGE_COUNT + 4;
+const FLAGS: usize = TEMPERATURES + MAX_CORES * 4 + 4 * 4 + 100;
+const VERSION: usize = FLAGS + 4;
 
 #[repr(C)]
 #[derive(Clone, Default)]
@@ -80,7 +90,50 @@ pub(crate) fn probe() -> Result<Cpu, String> {
         sampled_logical_processors,
         reported_mhz: minimum..=maximum,
         max_turbo_mhz: max_turbo_mhz(maximum),
+        hottest_core_celsius: core_temperature(),
     })
+}
+
+fn core_temperature() -> Option<i32> {
+    let mapping = ReadMapping::open("CoreTempMappingObjectEx").ok()?;
+    hottest_core(&mapping.read(VERSION + 4).ok()?)
+}
+
+fn hottest_core(data: &[u8]) -> Option<i32> {
+    if word(data, VERSION)? != 2 {
+        return None;
+    }
+    let cores = word(data, CORE_COUNT)? as usize;
+    let packages = word(data, PACKAGE_COUNT)? as usize;
+    let count = cores.checked_mul(packages)?;
+    let [fahrenheit, delta] = data[FLAGS..FLAGS + 2] else {
+        return None;
+    };
+    if count == 0 || count > MAX_CORES || packages > MAX_PACKAGES || fahrenheit > 1 || delta > 1 {
+        return None;
+    }
+    (0..count)
+        .filter_map(|index| {
+            let value = f32::from_bits(word(data, TEMPERATURES + index * 4)?);
+            let absolute = if delta == 1 {
+                let tj_max = word(data, TJ_MAX + (index / cores) * 4)?;
+                if tj_max == 0 || !value.is_finite() || value < 0.0 {
+                    return None;
+                }
+                tj_max as f32 - value
+            } else {
+                value
+            };
+            let celsius = if fahrenheit == 1 {
+                (absolute - 32.0) * (5.0 / 9.0)
+            } else {
+                absolute
+            };
+            (1.0..=130.0)
+                .contains(&celsius)
+                .then(|| celsius.round() as i32)
+        })
+        .max()
 }
 
 fn max_turbo_mhz(base_mhz: u32) -> Option<u32> {
@@ -110,4 +163,46 @@ fn processor_name() -> Option<String> {
         .trim_matches(|c: char| c == '\0' || c.is_whitespace())
         .to_owned();
     (!name.is_empty()).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> [u8; VERSION + 4] {
+        let mut data = [0; VERSION + 4];
+        write(&mut data, VERSION, 2);
+        write(&mut data, CORE_COUNT, 2);
+        write(&mut data, PACKAGE_COUNT, 2);
+        data
+    }
+
+    fn write(data: &mut [u8], offset: usize, value: u32) {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    #[test]
+    fn uses_the_hottest_reported_core_across_packages() {
+        let mut data = sample();
+        data[FLAGS] = 1;
+        for (index, value) in [95.0_f32, f32::NAN, 131.0, 104.0].into_iter().enumerate() {
+            write(&mut data, TEMPERATURES + index * 4, value.to_bits());
+        }
+        assert_eq!(hottest_core(&data), Some(55));
+    }
+
+    #[test]
+    fn checks_layout_and_applies_each_packages_own_temperature_limit() {
+        let mut data = sample();
+        data[FLAGS + 1] = 1;
+        write(&mut data, TJ_MAX, 100);
+        write(&mut data, TJ_MAX + 4, 95);
+        for (index, value) in [80.0_f32, 70.0, 50.0, -20.0].into_iter().enumerate() {
+            write(&mut data, TEMPERATURES + index * 4, value.to_bits());
+        }
+        assert_eq!(hottest_core(&data), Some(45));
+        assert_eq!(hottest_core(&data[..VERSION]), None);
+        write(&mut data, PACKAGE_COUNT, 129);
+        assert_eq!(hottest_core(&data), None);
+    }
 }

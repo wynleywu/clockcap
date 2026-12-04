@@ -64,6 +64,8 @@
                                 <StackPanel Margin="0,0,12,0">
                                     <TextBlock Text="处理器" Style="{DynamicResource CardTitle}"/>
                                     <TextBlock x:Name="HomeCpuName" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="HomeCpuTemperature" Text="温度正在读取…" Style="{DynamicResource SecondaryText}"
+                                               Margin="0,3,0,0" ToolTip="最高核心温度，由 Core Temp 提供"/>
                                 </StackPanel>
                                 <CheckBox x:Name="HomeCpuCheck" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
                                           IsChecked="True" VerticalAlignment="Top" AutomationProperties.Name="启用处理器限速"/>
@@ -104,6 +106,8 @@
                                         HorizontalAlignment="Left" Padding="0,2" Margin="0,2,0,0" ToolTip="点击复制活动方案 GUID">
                                     <TextBlock x:Name="CpuRecoveryDevice" Style="{DynamicResource SecondaryText}"/>
                                 </Button>
+                                <TextBlock x:Name="CpuRecoveryTemperature" Style="{DynamicResource SecondaryText}"
+                                           Margin="0,3,0,0" ToolTip="最高核心温度，由 Core Temp 提供"/>
                             </StackPanel>
 
                             <Border Grid.Row="1" BorderBrush="{DynamicResource Separator}" BorderThickness="0,1" Margin="0,12" Padding="0,12" VerticalAlignment="Center">
@@ -154,6 +158,8 @@
                                 <StackPanel Margin="0,0,12,0">
                                     <TextBlock Text="显卡" Style="{DynamicResource CardTitle}"/>
                                     <TextBlock x:Name="HomeGpuName" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="HomeGpuTemperature" Text="温度正在读取…" Style="{DynamicResource SecondaryText}"
+                                               Margin="0,3,0,0" ToolTip="所选显卡的核心温度"/>
                                 </StackPanel>
                                 <CheckBox x:Name="HomeGpuCheck" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
                                           VerticalAlignment="Top" AutomationProperties.Name="启用显卡按比例降频"/>
@@ -199,6 +205,8 @@
                                         HorizontalAlignment="Left" Padding="0,2" Margin="0,2,0,0" ToolTip="点击复制完整 GPU UUID">
                                     <TextBlock x:Name="RecoveryDevice" Style="{DynamicResource SecondaryText}"/>
                                 </Button>
+                                <TextBlock x:Name="GpuRecoveryTemperature" Style="{DynamicResource SecondaryText}"
+                                           Margin="0,3,0,0" ToolTip="所选显卡的核心温度"/>
                             </StackPanel>
 
                             <Border Grid.Row="1" BorderBrush="{DynamicResource Separator}" BorderThickness="0,1" Margin="0,12" Padding="0,12" VerticalAlignment="Center">
