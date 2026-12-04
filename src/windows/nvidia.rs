@@ -4,6 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 
+use super::nvml::{CLOCK_GRAPHICS, CLOCK_MEM, Nvml};
 use crate::NvidiaGpu;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -15,6 +16,44 @@ unsafe extern "system" {
 }
 
 pub(crate) fn probe() -> Result<Vec<NvidiaGpu>, String> {
+    match probe_nvml() {
+        Ok(gpus) => Ok(gpus),
+        Err(error) => select_probe(Err(error), probe_smi()),
+    }
+}
+
+fn select_probe(
+    nvml: Result<Vec<NvidiaGpu>, String>,
+    smi: Result<Vec<NvidiaGpu>, String>,
+) -> Result<Vec<NvidiaGpu>, String> {
+    match nvml {
+        Ok(gpus) => Ok(gpus),
+        Err(nvml_error) => match smi {
+            Ok(gpus) => Ok(gpus),
+            Err(smi_error) => Err(format!("{nvml_error}; nvidia-smi fallback: {smi_error}")),
+        },
+    }
+}
+
+fn probe_nvml() -> Result<Vec<NvidiaGpu>, String> {
+    let nvml = Nvml::open()?;
+    let driver = nvml.driver_version()?;
+    let count = nvml.device_count()?;
+    let mut gpus = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let device = nvml.device_by_index(index)?;
+        gpus.push(NvidiaGpu {
+            name: device.name()?,
+            uuid: device.uuid()?,
+            driver_version: driver.clone(),
+            core_mhz: device.clock_mhz(CLOCK_GRAPHICS)?,
+            memory_mhz: device.clock_mhz(CLOCK_MEM)?,
+        });
+    }
+    Ok(gpus)
+}
+
+fn probe_smi() -> Result<Vec<NvidiaGpu>, String> {
     let executable = system_directory()?.join("nvidia-smi.exe");
     if !executable.is_file() {
         return Err("nvidia-smi.exe was not found in the Windows system directory".into());
@@ -116,5 +155,33 @@ mod tests {
     fn rejects_malformed_output_instead_of_reporting_fake_clocks() {
         assert!(parse_gpus("GPU-a, 610.88, 210").is_err());
         assert!(parse_gpus("GPU-a, 610.88, unknown, 405, Adapter").is_err());
+    }
+
+    #[test]
+    fn nvml_success_is_used_even_when_smi_fails() {
+        let nvml = Ok(vec![NvidiaGpu {
+            name: "NVML GPU".into(),
+            uuid: "GPU-a".into(),
+            driver_version: "610.88".into(),
+            core_mhz: Some(210),
+            memory_mhz: Some(405),
+        }]);
+        let selected = select_probe(nvml, Err("smi missing".into())).unwrap();
+        assert_eq!(selected[0].name, "NVML GPU");
+    }
+
+    #[test]
+    fn smi_is_used_when_nvml_fails() {
+        let smi = parse_gpus("GPU-a, 610.88, 210, 405, Adapter").unwrap();
+        let selected = select_probe(Err("nvml missing".into()), Ok(smi)).unwrap();
+        assert_eq!(selected[0].name, "Adapter");
+    }
+
+    #[test]
+    fn both_probe_failures_are_reported() {
+        let error =
+            select_probe(Err("nvml missing".into()), Err("smi missing".into())).unwrap_err();
+        assert!(error.contains("nvml missing"));
+        assert!(error.contains("nvidia-smi fallback: smi missing"));
     }
 }

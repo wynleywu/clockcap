@@ -1,14 +1,37 @@
 use std::fmt::Write;
 use std::process::ExitCode;
 
-use clockcap::ProbeReport;
-use clockcap::cpu_policy::CpuStatus;
+use clockcap::cpu_policy::{CpuRecoveryState, CpuStatus};
 use clockcap::gpu_offset::{GpuStatus, RecoveryState};
+use clockcap::{DashboardReport, ProbeReport};
 
 const CPU: &str = "cpu_status";
 const GPU: &str = "gpu_offset_status";
 
 pub(super) fn print_probe(report: ProbeReport) -> ExitCode {
+    println!("{}", probe_json(&report));
+    ExitCode::SUCCESS
+}
+
+pub(super) fn print_dashboard(report: DashboardReport) -> ExitCode {
+    let gpu = match report.gpu {
+        Some(Ok(status)) => gpu_json(&status, gpu_ok(&status)),
+        Some(Err(error)) => error_json(GPU, &error),
+        None => "null".into(),
+    };
+    println!(
+        "{{\"schema_version\":1,\"kind\":\"dashboard\",\"ok\":true,\"gpu_uuid\":{},\"probe\":{},\"cpu\":{},\"gpu\":{gpu}}}",
+        nullable(report.gpu_uuid.as_deref().map(quote)),
+        probe_json(&report.probe),
+        match report.cpu {
+            Ok(status) => cpu_json(&status),
+            Err(error) => error_json(CPU, &error),
+        }
+    );
+    ExitCode::SUCCESS
+}
+
+fn probe_json(report: &ProbeReport) -> String {
     let cpu = nullable(report.cpu.as_ref().ok().map(|cpu| format!(
         "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"sampled_logical_processors\":{}}}",
         nullable(cpu.name.as_deref().map(quote)), cpu.reported_mhz.start(), cpu.reported_mhz.end(),
@@ -32,10 +55,9 @@ pub(super) fn print_probe(report: ProbeReport) -> ExitCode {
             format!("[{entries}]")
         }));
     let gpu_error = nullable(report.nvidia_gpus.as_ref().err().map(|error| quote(error)));
-    println!(
+    format!(
         "{{\"schema_version\":1,\"kind\":\"probe\",\"ok\":true,\"cpu\":{cpu},\"cpu_error\":{cpu_error},\"display_adapters\":[{adapters}],\"nvidia_gpus\":{nvidia},\"nvidia_error\":{gpu_error}}}"
-    );
-    ExitCode::SUCCESS
+    )
 }
 
 pub(super) fn print_cpu(status: Result<CpuStatus, String>) -> ExitCode {
@@ -52,11 +74,7 @@ pub(super) fn print_gpu(status: Result<GpuStatus, String>) -> ExitCode {
         Ok(status) => status,
         Err(error) => return print_error(GPU, &error),
     };
-    let readable = status
-        .observation
-        .as_ref()
-        .is_ok_and(|gpu| gpu.offsets.is_ok());
-    let ok = readable || status.recovery.is_some();
+    let ok = gpu_ok(&status);
     println!("{}", gpu_json(&status, ok));
     if ok {
         ExitCode::SUCCESS
@@ -65,13 +83,25 @@ pub(super) fn print_gpu(status: Result<GpuStatus, String>) -> ExitCode {
     }
 }
 
+fn gpu_ok(status: &GpuStatus) -> bool {
+    status
+        .observation
+        .as_ref()
+        .is_ok_and(|gpu| gpu.offsets.is_ok())
+        || status.recovery.is_some()
+}
+
 fn print_error(kind: &str, error: &str) -> ExitCode {
-    println!(
+    println!("{}", error_json(kind, error));
+    ExitCode::FAILURE
+}
+
+fn error_json(kind: &str, error: &str) -> String {
+    format!(
         "{{\"schema_version\":1,\"kind\":{},\"ok\":false,\"error\":{}}}",
         quote(kind),
         quote(error)
-    );
-    ExitCode::FAILURE
+    )
 }
 
 fn cpu_json(status: &CpuStatus) -> String {
@@ -87,12 +117,15 @@ fn cpu_json(status: &CpuStatus) -> String {
         format!(
             concat!(
                 "{{\"original_scheme\":{},\"clockcap_scheme\":{},",
-                "\"requested_mhz\":{},\"clockcap_scheme_active\":{}}}"
+                "\"requested_mhz\":{},\"clockcap_scheme_active\":{},",
+                "\"original_scheme_exists\":{},\"state\":{}}}"
             ),
             quote(&record.original_scheme),
             quote(&record.clockcap_scheme),
             record.requested_mhz,
-            record.clockcap_scheme_active
+            record.clockcap_scheme_active,
+            record.original_scheme_exists,
+            quote(cpu_recovery_state(&record.state))
         )
     }));
     format!(
@@ -152,6 +185,14 @@ fn gpu_json(status: &GpuStatus, ok: bool) -> String {
     )
 }
 
+fn cpu_recovery_state(state: &CpuRecoveryState) -> &'static str {
+    match state {
+        CpuRecoveryState::ReadyToRestore => "ready_to_restore",
+        CpuRecoveryState::OriginalAlreadyInactive => "original_already_inactive",
+        CpuRecoveryState::OriginalMissing => "original_missing",
+    }
+}
+
 fn recovery_state(state: &RecoveryState) -> &'static str {
     match state {
         RecoveryState::DifferentDevice => "different_device",
@@ -194,6 +235,71 @@ mod tests {
             quote("GPU \"A\" C:\\foo\n\t\0 中"),
             r#""GPU \"A\" C:\\foo\u000a\u0009\u0000 中""#
         );
+    }
+
+    #[test]
+    fn dashboard_nests_probe_cpu_and_gpu() {
+        use clockcap::cpu_policy::CpuStatus;
+        use clockcap::{Cpu, DashboardReport, NvidiaGpu};
+        let report = DashboardReport {
+            probe: ProbeReport {
+                cpu: Ok(Cpu {
+                    name: Some("CPU".into()),
+                    sampled_logical_processors: 1,
+                    reported_mhz: 3700..=3700,
+                }),
+                windows_display_adapters: vec!["Adapter".into()],
+                nvidia_gpus: Ok(vec![NvidiaGpu {
+                    name: "GPU".into(),
+                    uuid: "GPU-00000000-0000-0000-0000-000000000001".into(),
+                    driver_version: "610.88".into(),
+                    core_mhz: Some(1710),
+                    memory_mhz: Some(9751),
+                }]),
+            },
+            cpu: Ok(CpuStatus {
+                active_scheme: "10000000-0000-0000-0000-000000000000".into(),
+                limits: [None, None],
+                recovery: None,
+            }),
+            gpu_uuid: Some("GPU-00000000-0000-0000-0000-000000000001".into()),
+            gpu: Some(Err("device unavailable".into())),
+        };
+        let gpu = match report.gpu {
+            Some(Err(error)) => error_json(GPU, &error),
+            _ => unreachable!(),
+        };
+        let output = format!(
+            "{{\"schema_version\":1,\"kind\":\"dashboard\",\"ok\":true,\"gpu_uuid\":{},\"probe\":{},\"cpu\":{},\"gpu\":{gpu}}}",
+            quote(report.gpu_uuid.as_deref().unwrap()),
+            probe_json(&report.probe),
+            cpu_json(report.cpu.as_ref().unwrap())
+        );
+        assert!(output.contains(r#""kind":"dashboard""#));
+        assert!(output.contains(r#""kind":"probe""#));
+        assert!(output.contains(r#""kind":"cpu_status""#));
+        assert!(output.contains(r#""kind":"gpu_offset_status""#));
+        assert!(output.contains(r#""ok":false"#));
+    }
+
+    #[test]
+    fn cpu_recovery_json_includes_state() {
+        use clockcap::cpu_policy::{CpuRecoveryState, CpuRecoveryStatus, CpuStatus};
+        let status = CpuStatus {
+            active_scheme: "10000000-0000-0000-0000-000000000000".into(),
+            limits: [None, None],
+            recovery: Some(CpuRecoveryStatus {
+                original_scheme: "10000000-0000-0000-0000-000000000000".into(),
+                clockcap_scheme: "20000000-0000-0000-0000-000000000000".into(),
+                requested_mhz: 2500,
+                clockcap_scheme_active: true,
+                original_scheme_exists: false,
+                state: CpuRecoveryState::OriginalMissing,
+            }),
+        };
+        let output = cpu_json(&status);
+        assert!(output.contains(r#""state":"original_missing""#));
+        assert!(output.contains(r#""original_scheme_exists":false"#));
     }
 
     #[test]

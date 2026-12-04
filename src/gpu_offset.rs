@@ -141,6 +141,10 @@ fn find_record(legacy: &Path, uuid: &str) -> Result<Option<(PathBuf, RecoveryRec
     }
 }
 
+pub fn looks_like_uuid(uuid: &str) -> bool {
+    validate_uuid(uuid).is_ok()
+}
+
 fn validate_uuid(uuid: &str) -> Result<(), String> {
     let valid = uuid.strip_prefix("GPU-").is_some_and(|id| {
         id.len() == 36

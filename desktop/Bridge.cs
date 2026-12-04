@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -24,6 +25,10 @@ namespace ClockCapDesktop
         internal static bool IsRecord(string value) { return value != null && Record.IsMatch(value); }
         internal static string Number(int value) { return value.ToString(CultureInfo.InvariantCulture); }
 
+        private const int ReadTimeoutMs = 30000;
+        private const int WriteTimeoutMs = 60000;
+        private const int KillWaitMs = 5000;
+
         internal static string Run(string arguments, bool readsOnly)
         {
             var start = new ProcessStartInfo(Cli, arguments) {
@@ -36,12 +41,15 @@ namespace ClockCapDesktop
             {
                 var output = process.StandardOutput.ReadToEndAsync();
                 var errors = process.StandardError.ReadToEndAsync();
-                if (readsOnly && !process.WaitForExit(15000))
+                int timeout = readsOnly ? ReadTimeoutMs : WriteTimeoutMs;
+                if (!process.WaitForExit(timeout))
                 {
-                    if (!process.HasExited) process.Kill();
-                    throw new InvalidOperationException("读取硬件状态超时。");
+                    try { if (!process.HasExited) process.Kill(); }
+                    catch (InvalidOperationException) { }
+                    catch (Win32Exception) { }
+                    process.WaitForExit(KillWaitMs);
+                    throw new InvalidOperationException(readsOnly ? "读取硬件状态超时。" : "ClockCap 命令执行超时。");
                 }
-                process.WaitForExit();
                 string text = output.GetAwaiter().GetResult().Trim();
                 string error = errors.GetAwaiter().GetResult().Trim();
                 if (process.ExitCode != 0)

@@ -71,15 +71,33 @@ namespace ClockCapDesktop
         internal static Snapshot Query(string selected)
         {
             var snapshot = new Snapshot();
-            snapshot.Probe = Read("probe --json", "probe", out snapshot.ProbeError);
-            snapshot.Cpu = Read("cpu status --json", "cpu_status", out snapshot.CpuError);
-            if (!Bridge.IsUuid(selected))
-                selected = Bridge.Array(snapshot.Probe, "nvidia_gpus")
-                    .Select(entry => Bridge.Text(entry as Data, "uuid")).FirstOrDefault(Bridge.IsUuid);
-            snapshot.GpuUuid = selected;
-            if (Bridge.IsUuid(selected))
-                snapshot.Gpu = Read("gpu offset status " + selected + " --json", "gpu_offset_status", out snapshot.GpuError);
+            Data report = Read(
+                Bridge.IsUuid(selected) ? "dashboard --json --gpu " + selected : "dashboard --json",
+                "dashboard",
+                out snapshot.ProbeError);
+            if (report == null) return snapshot;
+            snapshot.Probe = Bridge.Object(report, "probe");
+            snapshot.ProbeError = snapshot.Probe == null ? "桌面界面无法读取探测结果。" : null;
+            snapshot.Cpu = Section(report, "cpu", "cpu_status", out snapshot.CpuError);
+            snapshot.GpuUuid = Bridge.Text(report, "gpu_uuid");
+            if (!Bridge.IsUuid(snapshot.GpuUuid)) snapshot.GpuUuid = selected;
+            snapshot.Gpu = Section(report, "gpu", "gpu_offset_status", out snapshot.GpuError);
             return snapshot;
+        }
+
+        private static Data Section(Data report, string key, string kind, out string error)
+        {
+            Data section = Bridge.Object(report, key);
+            error = null;
+            if (section == null) return null;
+            if (Bridge.Number(section, "schema_version") != 1 || Bridge.Text(section, "kind") != kind)
+            {
+                error = "桌面界面无法读取当前版本的 ClockCap 状态。";
+                return null;
+            }
+            if (!Bridge.Flag(section, "ok"))
+                error = Bridge.Text(section, "error") ?? "ClockCap 命令失败。";
+            return section;
         }
     }
 
@@ -111,7 +129,10 @@ namespace ClockCapDesktop
         private string RecoveryState { get { return Bridge.Text(Pending, "state"); } }
         private string RecordId { get { return Bridge.Text(Pending, "id"); } }
         private bool ReadyToRestore { get { return RecoveryState == "ready_to_restore" || RecoveryState == "original_already_present"; } }
-        private bool CpuPending { get { return Bridge.Object(current.Cpu, "recovery") != null; } }
+        private Data CpuRecord { get { return Bridge.Object(current.Cpu, "recovery"); } }
+        private bool CpuPending { get { return CpuRecord != null; } }
+        private string CpuState { get { return Bridge.Text(CpuRecord, "state"); } }
+        private bool CpuReadyToRestore { get { return CpuState == "ready_to_restore" || CpuState == "original_already_inactive"; } }
 
         internal void Attach()
         {
@@ -128,6 +149,7 @@ namespace ClockCapDesktop
                 string requested = Ui<TextBox>("GpuUuid").Text.Trim();
                 if (Bridge.IsUuid(requested)) await Refresh(true, requested);
             };
+            Ui<Button>("CpuRecoveryRetry").Click += async (sender, args) => await Refresh(true);
             Ui<Button>("CpuApply").Click += async (sender, args) => await ApplyCpu();
             Ui<Button>("CpuRestore").Click += async (sender, args) => await RestoreCpu();
             Ui<Button>("GpuApply").Click += async (sender, args) => await ApplyGpu();
@@ -182,8 +204,7 @@ namespace ClockCapDesktop
                 Text("CpuPolicy", current.CpuError != null ? "无法读取电源方案。" :
                     String.Join("  ·  ", limits.Select((row, i) => row as Data == null ? "类别 " + i + " 不可用"
                         : "类别 " + i + " · AC " + Cap(Bridge.Number(row as Data, "ac_mhz"))
-                            + " / DC " + Cap(Bridge.Number(row as Data, "dc_mhz"))))
-                    + (CpuPending ? "\n当前账户有待恢复的电源方案。" : ""));
+                            + " / DC " + Cap(Bridge.Number(row as Data, "dc_mhz")))));
 
                 var measured = Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
                     .FirstOrDefault(entry => Bridge.Text(entry, "uuid") == current.GpuUuid);
@@ -195,6 +216,7 @@ namespace ClockCapDesktop
                 Text("GpuPolicy", Selection == null ? "未发现可查询的 NVIDIA 显卡。" :
                     "驱动 " + (Bridge.Text(observation, "driver") ?? Bridge.Text(measured, "driver") ?? "—")
                     + "  ·  当前偏移 " + OffsetText(current.Gpu) + (gpuError == null ? "" : "\n偏移读回不可用。"));
+                RenderCpuRecovery();
                 RenderRecovery();
                 string readFailure = current.CpuError ?? gpuError ?? discoveryError;
                 Text("StatusLine", notice ?? (readFailure != null ? "部分状态读取失败 · " + readFailure :
@@ -223,6 +245,45 @@ namespace ClockCapDesktop
             if (values.Length == 0) return "暂无法读取";
             if (values.All(value => Object.Equals(value, values[0]))) return MHz(values[0] as int?);
             return "各 P-state 数值不同";
+        }
+
+        private void RenderCpuRecovery()
+        {
+            var record = CpuRecord;
+            Visible("CpuRecoveryPanel", record != null);
+            if (record == null) return;
+            string state = CpuState;
+            string title, reason;
+            switch (state)
+            {
+                case "ready_to_restore":
+                    title = "可以恢复原电源方案";
+                    reason = "当前正在使用 ClockCap 临时方案。";
+                    break;
+                case "original_already_inactive":
+                    title = "已改用其他电源方案";
+                    reason = "可以完成恢复并清理 ClockCap 记录，保留当前方案。";
+                    break;
+                case "original_missing":
+                    title = "原电源方案已不存在";
+                    reason = "请在 Windows 中改选其他电源方案后再完成恢复。ClockCap 临时方案仍处于活动状态。";
+                    break;
+                default:
+                    title = "当前电源方案暂无法恢复";
+                    reason = "请重新检测后再选择操作。";
+                    break;
+            }
+            Text("CpuRecoveryTitle", title);
+            Text("CpuRecoveryDevice", "活动方案 " + (Bridge.Text(current.Cpu, "active_scheme") ?? "—"));
+            Text("CpuRecoveryOriginal", Bridge.Text(record, "original_scheme") ?? "—");
+            Text("CpuRecoveryTemporary", Bridge.Text(record, "clockcap_scheme") ?? "—");
+            Text("CpuRecoveryRequested", MHz(Bridge.Number(record, "requested_mhz")));
+            Text("CpuRecoveryReason", reason);
+            Ui<TextBlock>("CpuRecoveryTitle").Foreground =
+                (System.Windows.Media.Brush)window.FindResource(CpuReadyToRestore ? "Ink" : "Alert");
+            Ui<Border>("CpuRecoveryPanel").Background =
+                (System.Windows.Media.Brush)window.FindResource(CpuReadyToRestore ? "Surface" : "AlertSurface");
+            Ui<Button>("CpuRestore").Content = state == "original_already_inactive" ? "完成恢复" : "恢复电源方案";
         }
 
         private void RenderRecovery()
@@ -299,7 +360,8 @@ namespace ClockCapDesktop
             Visible("BaseRow", percent);
             int target; string arguments;
             bool cpuInput = CpuRequest(out target, out arguments);
-            Text("CpuPreview", cpuInput ? "将请求 " + MHz(target) + " 上限" :
+            Text("CpuPreview", !administrator ? "CPU 写入需以管理员身份启动 ClockCap" :
+                cpuInput ? "将请求 " + MHz(target) + " 上限" :
                 (percent ? "输入 1–100 和参考 MHz" : "输入 100–64000 MHz"));
             var choice = Selection;
             bool sameGpu = choice != null && choice.Uuid == current.GpuUuid;
@@ -314,8 +376,10 @@ namespace ClockCapDesktop
             Enabled("RefreshButton", !busy);
             Enabled("GpuPicker", !busy);
             Enabled("GpuLookup", !busy && Bridge.IsUuid(Ui<TextBox>("GpuUuid").Text.Trim()));
-            Enabled("CpuApply", !busy && current.Cpu != null && !CpuPending && cpuInput);
-            Enabled("CpuRestore", !busy && CpuPending);
+            Enabled("CpuApply", !busy && administrator && current.Cpu != null && current.CpuError == null && !CpuPending && cpuInput);
+            Enabled("CpuRestore", !busy && CpuPending && CpuReadyToRestore
+                && Bridge.IsRecord(Bridge.Text(CpuRecord, "clockcap_scheme")));
+            Enabled("CpuRecoveryRetry", !busy);
             Enabled("GpuApply", !busy && administrator && sameGpu && verified && uniform && gpuInput && Pending == null);
             Enabled("GpuRestore", !busy && sameGpu && ReadyToRestore && Bridge.IsRecord(RecordId)
                 && (administrator || RecoveryState == "original_already_present"));

@@ -7,14 +7,21 @@ type Handle = *mut c_void;
 type Init = unsafe extern "C" fn() -> i32;
 type Shutdown = unsafe extern "C" fn() -> i32;
 type DriverVersion = unsafe extern "C" fn(*mut c_char, u32) -> i32;
+type DeviceCount = unsafe extern "C" fn(*mut u32) -> i32;
+type DeviceByIndex = unsafe extern "C" fn(u32, *mut Handle) -> i32;
 type DeviceByUuid = unsafe extern "C" fn(*const c_char, *mut Handle) -> i32;
 type DeviceName = unsafe extern "C" fn(Handle, *mut c_char, u32) -> i32;
+type ClockInfo = unsafe extern "C" fn(Handle, u32, *mut u32) -> i32;
 type ClockOffsets = unsafe extern "C" fn(Handle, *mut ClockOffset) -> i32;
 type ErrorString = unsafe extern "C" fn(i32) -> *const c_char;
 
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 pub(crate) const PSTATE_COUNT: usize = 16;
 const WRITE_PSTATE: u32 = 2;
+pub(crate) const CLOCK_GRAPHICS: u32 = 0;
+pub(crate) const CLOCK_MEM: u32 = 2;
+const NVML_ERROR_NOT_SUPPORTED: i32 = 3;
+const NVML_ERROR_NOT_FOUND: i32 = 6;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -87,8 +94,12 @@ pub(crate) struct Nvml {
     _library: Library,
     shutdown: Shutdown,
     driver_version: DriverVersion,
+    device_count: DeviceCount,
+    device_by_index: DeviceByIndex,
     device_by_uuid: DeviceByUuid,
     device_name: DeviceName,
+    device_uuid: DeviceName,
+    clock_info: ClockInfo,
     read_offsets: ClockOffsets,
     write_offsets: Option<ClockOffsets>,
     error_string: ErrorString,
@@ -108,9 +119,14 @@ impl Nvml {
             let shutdown: Shutdown = transmute(library.symbol(c"nvmlShutdown")?);
             let driver_version: DriverVersion =
                 transmute(library.symbol(c"nvmlSystemGetDriverVersion")?);
+            let device_count: DeviceCount = transmute(library.symbol(c"nvmlDeviceGetCount_v2")?);
+            let device_by_index: DeviceByIndex =
+                transmute(library.symbol(c"nvmlDeviceGetHandleByIndex_v2")?);
             let device_by_uuid: DeviceByUuid =
                 transmute(library.symbol(c"nvmlDeviceGetHandleByUUID")?);
             let device_name: DeviceName = transmute(library.symbol(c"nvmlDeviceGetName")?);
+            let device_uuid: DeviceName = transmute(library.symbol(c"nvmlDeviceGetUUID")?);
+            let clock_info: ClockInfo = transmute(library.symbol(c"nvmlDeviceGetClockInfo")?);
             let read_offsets: ClockOffsets =
                 transmute(library.symbol(c"nvmlDeviceGetClockOffsets")?);
             let write_offsets = library
@@ -123,8 +139,12 @@ impl Nvml {
                 _library: library,
                 shutdown,
                 driver_version,
+                device_count,
+                device_by_index,
                 device_by_uuid,
                 device_name,
+                device_uuid,
+                clock_info,
                 read_offsets,
                 write_offsets,
                 error_string,
@@ -139,12 +159,36 @@ impl Nvml {
         })
     }
 
+    pub(crate) fn device_count(&self) -> Result<u32, String> {
+        let mut count = 0;
+        // SAFETY: count is a live u32 written by NVML.
+        let status = unsafe { (self.device_count)(&mut count) };
+        check(self.error_string, status, "Count NVIDIA GPUs")?;
+        Ok(count)
+    }
+
+    pub(crate) fn device_by_index(&self, index: u32) -> Result<Device<'_>, String> {
+        let mut handle = null_mut();
+        // SAFETY: handle is a live output pointer for the duration of the call.
+        let status = unsafe { (self.device_by_index)(index, &mut handle) };
+        check(
+            self.error_string,
+            status,
+            &format!("Open GPU at index {index}"),
+        )?;
+        self.wrap_handle(handle)
+    }
+
     pub(crate) fn device(&self, uuid: &str) -> Result<Device<'_>, String> {
         let uuid = CString::new(uuid).map_err(|_| "GPU UUID contains a null byte")?;
         let mut handle = null_mut();
         // SAFETY: The UUID and output buffer remain live throughout the call.
         let status = unsafe { (self.device_by_uuid)(uuid.as_ptr(), &mut handle) };
         check(self.error_string, status, "Open GPU by UUID")?;
+        self.wrap_handle(handle)
+    }
+
+    fn wrap_handle(&self, handle: Handle) -> Result<Device<'_>, String> {
         if handle.is_null() {
             return Err("NVML did not return a GPU handle".into());
         }
@@ -186,6 +230,25 @@ impl Device<'_> {
             // is allocated with the provided byte length.
             unsafe { (self.nvml.device_name)(self.handle, buffer, len) }
         })
+    }
+
+    pub(crate) fn uuid(&self) -> Result<String, String> {
+        self.nvml.read_string("Read GPU UUID", |buffer, len| {
+            // SAFETY: The device is tied to the live NVML session and the buffer
+            // is allocated with the provided byte length.
+            unsafe { (self.nvml.device_uuid)(self.handle, buffer, len) }
+        })
+    }
+
+    pub(crate) fn clock_mhz(&self, clock_type: u32) -> Result<Option<u32>, String> {
+        let mut mhz = 0;
+        // SAFETY: The device is live and mhz is a valid output u32.
+        let status = unsafe { (self.nvml.clock_info)(self.handle, clock_type, &mut mhz) };
+        if status == NVML_ERROR_NOT_SUPPORTED || status == NVML_ERROR_NOT_FOUND {
+            return Ok(None);
+        }
+        check(self.nvml.error_string, status, "Read NVIDIA clock")?;
+        Ok(Some(mhz))
     }
 
     pub(crate) fn offsets(&self) -> Result<[ClockOffset; PSTATE_COUNT], String> {

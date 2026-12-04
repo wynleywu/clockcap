@@ -16,6 +16,22 @@
                     <Button x:Name="RefreshButton" Grid.Column="1" VerticalAlignment="Center" Content="刷新状态"
                             Style="{DynamicResource Pill}" AutomationProperties.Name="刷新硬件状态"/>
                 </Grid>
+                <Border x:Name="CpuRecoveryPanel" Style="{DynamicResource Card}" Margin="0,0,0,18" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock x:Name="CpuRecoveryTitle" Text="CPU 恢复" Style="{DynamicResource CardTitle}"/>
+                        <TextBlock x:Name="CpuRecoveryDevice" Style="{DynamicResource MutedText}" Margin="0,5,0,14"/>
+                        <UniformGrid Columns="3" Margin="0,0,0,10">
+                            <StackPanel><TextBlock Text="原电源方案" Style="{DynamicResource MutedText}"/><TextBlock x:Name="CpuRecoveryOriginal" FontSize="16" FontWeight="SemiBold"/></StackPanel>
+                            <StackPanel><TextBlock Text="ClockCap 方案" Style="{DynamicResource MutedText}"/><TextBlock x:Name="CpuRecoveryTemporary" FontSize="16" FontWeight="SemiBold"/></StackPanel>
+                            <StackPanel><TextBlock Text="请求上限" Style="{DynamicResource MutedText}"/><TextBlock x:Name="CpuRecoveryRequested" FontSize="20" FontWeight="SemiBold"/></StackPanel>
+                        </UniformGrid>
+                        <TextBlock x:Name="CpuRecoveryReason" Style="{DynamicResource MutedText}"/>
+                        <WrapPanel Margin="0,12,0,0">
+                            <Button x:Name="CpuRestore" Content="恢复电源方案" Style="{DynamicResource Primary}" IsEnabled="False" Margin="0,0,8,0"/>
+                            <Button x:Name="CpuRecoveryRetry" Content="重新检测" Style="{DynamicResource Pill}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
                 <Border x:Name="RecoveryPanel" Style="{DynamicResource Card}" Margin="0,0,0,18" Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock x:Name="RecoveryTitle" Text="GPU 恢复" Style="{DynamicResource CardTitle}"/>
@@ -63,7 +79,6 @@
                             <TextBlock x:Name="CpuPreview" Text="直接设置 2500 MHz" MinHeight="18" Style="{DynamicResource MutedText}" Margin="0,6,0,0"/>
                             <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                                 <Button x:Name="CpuApply" Content="应用上限" Style="{DynamicResource Primary}" IsEnabled="False"/>
-                                <Button x:Name="CpuRestore" Content="恢复电源方案" Style="{DynamicResource Pill}" IsEnabled="False" Margin="8,0,0,0"/>
                             </StackPanel>
                         </StackPanel>
                     </Border>

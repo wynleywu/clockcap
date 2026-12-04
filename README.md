@@ -9,9 +9,9 @@ ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CP
 .\target\desktop\ClockCap.Desktop.exe
 ```
 
-构建使用 Windows x64 的系统 .NET Framework 编译器及 Rust MSVC 工具链。运行时把 `ClockCap.Desktop.exe` 和 `clockcap.exe` 保持在同一目录。桌面窗口可直接查看 CPU、GPU 和读回状态。RTX 3090 写入需用同一 Windows 账户以管理员身份启动桌面程序。
+构建使用 Windows x64 的系统 .NET Framework 编译器及 Rust MSVC 工具链。运行时把 `ClockCap.Desktop.exe` 和 `clockcap.exe` 保持在同一目录。桌面窗口可直接查看 CPU、GPU 和读回状态。CPU 限频与 RTX 3090 写入需用同一 Windows 账户以管理员身份启动桌面程序。
 
-桌面端支持 CPU MHz 和百分比输入、GPU 负偏移、恢复以及冲突提示。CPU 恢复会核对临时电源方案的 GUID；GPU 恢复和结束记录会核对界面显示的记录 ID。NVIDIA 自动探测不可用时，可以粘贴已知的 GPU UUID 查找状态或待恢复记录。 [桌面构建与排障](docs/desktop.md) · [设计 token](desktop/DESIGN.md)
+桌面刷新一次调用 `clockcap dashboard --json`。支持 CPU MHz 和百分比输入、GPU 负偏移、恢复以及冲突提示。CPU 恢复会核对临时电源方案的 GUID；GPU 恢复和结束记录会核对界面显示的记录 ID。NVIDIA 自动探测不可用时，可以粘贴已知的 GPU UUID 查找状态或待恢复记录。 [桌面构建与排障](docs/desktop.md) · [设计 token](desktop/DESIGN.md)
 
 ## 运行
 
@@ -21,7 +21,7 @@ ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CP
 cargo run -- probe
 ```
 
-探针列出 Windows 当前会话的显示适配器名称，读取 Windows 电源管理接口报告的 CPU 频率，并通过 Windows 系统目录中的 `nvidia-smi.exe` 查询 NVIDIA GPU 的驱动版本和核心、显存时钟。显示适配器按名称去重，NVIDIA 遥测按 GPU 枚举。两处可能同时显示同一型号。显存读数采用驱动报告的 MHz。
+探针列出 Windows 当前会话的显示适配器名称，读取 Windows 电源管理接口报告的 CPU 频率，并优先通过系统 NVML 枚举 NVIDIA GPU 的 UUID、驱动版本和核心、显存时钟。NVML 不可用时回退到 Windows 系统目录中的 `nvidia-smi.exe`。显示适配器按名称去重，NVIDIA 遥测按 GPU 枚举。两处可能同时显示同一型号。显存读数采用驱动报告的 MHz。
 
 CPU 读数是 Windows 电源管理值，可能和任务管理器或核心有效频率不同。缺少 NVIDIA 工具、驱动或可用时钟时，探针仍会报告其他来源可读取的结果。
 

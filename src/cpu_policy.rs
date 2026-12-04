@@ -17,11 +17,20 @@ pub struct FrequencyClassLimit {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum CpuRecoveryState {
+    ReadyToRestore,
+    OriginalAlreadyInactive,
+    OriginalMissing,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct CpuRecoveryStatus {
     pub original_scheme: String,
     pub clockcap_scheme: String,
     pub requested_mhz: u32,
     pub clockcap_scheme_active: bool,
+    pub original_scheme_exists: bool,
+    pub state: CpuRecoveryState,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -96,17 +105,43 @@ pub fn status() -> Result<CpuStatus, String> {
     let power = WindowsPower;
     let active = power.active()?;
     let limits = power.read_limits(active)?;
-    let recovery = read_recovery(&recovery_path()?)?.map(|record| CpuRecoveryStatus {
-        original_scheme: record.original.to_string(),
-        clockcap_scheme: record.temporary.to_string(),
-        requested_mhz: record.target_mhz,
-        clockcap_scheme_active: active == record.temporary,
-    });
+    let recovery = match read_recovery(&recovery_path()?)? {
+        Some(record) => Some(recovery_status(&power, active, record)?),
+        None => None,
+    };
     Ok(CpuStatus {
         active_scheme: active.to_string(),
         limits: frequency_classes(limits),
         recovery,
     })
+}
+
+fn recovery_status(
+    power: &impl PowerBackend,
+    active: Guid,
+    record: Recovery,
+) -> Result<CpuRecoveryStatus, String> {
+    let original_scheme_exists = power.exists(record.original)?;
+    Ok(CpuRecoveryStatus {
+        original_scheme: record.original.to_string(),
+        clockcap_scheme: record.temporary.to_string(),
+        requested_mhz: record.target_mhz,
+        clockcap_scheme_active: active == record.temporary,
+        original_scheme_exists,
+        state: classify_recovery(active, record, original_scheme_exists),
+    })
+}
+
+fn classify_recovery(active: Guid, record: Recovery, original_exists: bool) -> CpuRecoveryState {
+    if active == record.temporary {
+        if original_exists {
+            CpuRecoveryState::ReadyToRestore
+        } else {
+            CpuRecoveryState::OriginalMissing
+        }
+    } else {
+        CpuRecoveryState::OriginalAlreadyInactive
+    }
 }
 
 pub fn apply(mhz: u32) -> Result<CpuApplied, String> {
@@ -438,6 +473,28 @@ mod tests {
         assert_eq!(
             restore_with_expected(&mut power, &journal, Some(expected)).unwrap(),
             CpuRestore::OriginalSchemeRestored
+        );
+    }
+
+    #[test]
+    fn classifies_cpu_recovery_from_active_scheme_and_original_presence() {
+        let mut power = FakePower::new();
+        let directory = TestDirectory::new();
+        let journal = directory.journal();
+        apply_policy(&mut power, &journal, 2500).unwrap();
+        let record = read_recovery(&journal.path).unwrap().unwrap();
+        assert_eq!(
+            classify_recovery(power.active, record, true),
+            CpuRecoveryState::ReadyToRestore
+        );
+        assert_eq!(
+            classify_recovery(power.active, record, false),
+            CpuRecoveryState::OriginalMissing
+        );
+        let other = "30000000-0000-0000-0000-000000000000".parse().unwrap();
+        assert_eq!(
+            classify_recovery(other, record, true),
+            CpuRecoveryState::OriginalAlreadyInactive
         );
     }
 }

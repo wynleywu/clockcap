@@ -3,7 +3,7 @@ use std::process::ExitCode;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod status_json;
 
-const USAGE: &str = "Usage:\n  clockcap probe [--json]\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore [--if-scheme <GUID>]\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID> [--if-record <ID>]\n  clockcap gpu offset dismiss <GPU-UUID> --confirm [--if-record <ID>]";
+const USAGE: &str = "Usage:\n  clockcap probe [--json]\n  clockcap dashboard --json [--gpu <GPU-UUID>]\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore [--if-scheme <GUID>]\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID> [--if-record <ID>]\n  clockcap gpu offset dismiss <GPU-UUID> --confirm [--if-record <ID>]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -16,6 +16,8 @@ fn main() -> ExitCode {
         (Some("probe"), Some(flag)) if flag == "--json" && args.next().is_none() => {
             status_json::print_probe(clockcap::probe())
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        (Some("dashboard"), Some(flag)) if flag == "--json" => run_dashboard(args.collect()),
         (Some("cpu"), Some(action)) => run_cpu(action.to_str(), args.collect()),
         (Some("gpu"), Some(group)) if group == "offset" => run_gpu_offset(args.collect()),
         (None | Some("-h" | "--help"), None) => {
@@ -26,6 +28,19 @@ fn main() -> ExitCode {
             println!("clockcap {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn run_dashboard(args: Vec<std::ffi::OsString>) -> ExitCode {
+    let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+    match args.as_deref() {
+        Some([]) => status_json::print_dashboard(clockcap::dashboard(None)),
+        Some(["--gpu", uuid]) => status_json::print_dashboard(clockcap::dashboard(Some(uuid))),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)

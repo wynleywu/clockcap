@@ -43,3 +43,40 @@ pub fn probe() -> ProbeReport {
         nvidia_gpus: windows::nvidia::probe(),
     }
 }
+
+/// Combined desktop snapshot: probe, CPU policy, and one GPU offset status.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[derive(Debug)]
+pub struct DashboardReport {
+    pub probe: ProbeReport,
+    pub cpu: Result<cpu_policy::CpuStatus, String>,
+    pub gpu_uuid: Option<String>,
+    pub gpu: Option<Result<gpu_offset::GpuStatus, String>>,
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn dashboard(requested_gpu: Option<&str>) -> DashboardReport {
+    let probe = probe();
+    let cpu = cpu_policy::status();
+    let gpu_uuid = requested_gpu
+        .map(str::to_owned)
+        .or_else(|| first_nvidia_uuid(&probe));
+    let gpu = gpu_uuid.as_deref().map(gpu_offset::status);
+    DashboardReport {
+        probe,
+        cpu,
+        gpu_uuid,
+        gpu,
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn first_nvidia_uuid(probe: &ProbeReport) -> Option<String> {
+    probe
+        .nvidia_gpus
+        .as_ref()
+        .ok()?
+        .iter()
+        .map(|gpu| gpu.uuid.clone())
+        .find(|uuid| gpu_offset::looks_like_uuid(uuid))
+}
