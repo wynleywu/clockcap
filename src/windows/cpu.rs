@@ -91,6 +91,7 @@ pub(crate) fn probe() -> Result<Cpu, String> {
         reported_mhz: minimum..=maximum,
         max_turbo_mhz: max_turbo_mhz(maximum),
         hottest_core_celsius: core_temperature(),
+        package_temperature_celsius: super::pawnio_temperature::package_temperature(),
     })
 }
 

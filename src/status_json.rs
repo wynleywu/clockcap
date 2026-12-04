@@ -42,11 +42,12 @@ pub(super) fn print_dashboard(report: DashboardReport) -> ExitCode {
 
 fn probe_json(report: &ProbeReport) -> String {
     let cpu = nullable(report.cpu.as_ref().ok().map(|cpu| format!(
-        "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"max_turbo_mhz\":{},\"sampled_logical_processors\":{},\"hottest_core_celsius\":{}}}",
+        "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"max_turbo_mhz\":{},\"sampled_logical_processors\":{},\"hottest_core_celsius\":{},\"package_temperature_celsius\":{}}}",
         nullable(cpu.name.as_deref().map(quote)), cpu.reported_mhz.start(), cpu.reported_mhz.end(),
         nullable(cpu.max_turbo_mhz.map(|mhz| mhz.to_string())),
         cpu.sampled_logical_processors,
-        nullable(cpu.hottest_core_celsius.map(|celsius| celsius.to_string()))
+        nullable(cpu.hottest_core_celsius.map(|celsius| celsius.to_string())),
+        nullable(cpu.package_temperature_celsius.map(|celsius| celsius.to_string()))
     )));
     let cpu_error = nullable(report.cpu.as_ref().err().map(|error| quote(error)));
     let adapters = report
@@ -262,6 +263,7 @@ mod tests {
                     reported_mhz: 3700..=3700,
                     max_turbo_mhz: Some(5300),
                     hottest_core_celsius: Some(55),
+                    package_temperature_celsius: Some(58),
                 }),
                 windows_display_adapters: vec!["Adapter".into()],
                 nvidia_gpus: Ok(vec![NvidiaGpu {

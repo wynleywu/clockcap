@@ -13,7 +13,7 @@
 
 ## 状态与操作
 
-首页的处理器和显卡卡片在启动、刷新及操作后读回时显示摄氏温度。显卡显示所选 NVIDIA 设备的核心温度。处理器显示 [Core Temp](https://www.alcpu.com/CoreTemp/) 正在运行时共享的最高核心温度。设备或传感器无法读取时显示「温度暂不可用」。
+首页的处理器和显卡卡片在启动、刷新及操作后读回时显示摄氏温度。显卡显示所选 NVIDIA 设备的核心温度。处理器优先显示 Intel 封装温度。如果封装温度不可用，且 [Core Temp](https://www.alcpu.com/CoreTemp/) 已在运行，可以显示它共享的最高核心温度。没有可用读数时显示「温度暂不可用」。
 
 WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方案和选中 GPU 的偏移与恢复记录。写入完成后会再次调用该命令并确认配置值。单独的 `probe --json`、`cpu status --json` 和 `gpu offset status` 仍可供终端使用。实测负载频率另见 [CPU 实机记录](../README.md#实机记录) 和 [GPU 兼容表](gpu-compatibility.md)。
 
@@ -41,3 +41,13 @@ WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方
 | GPU 恢复发现偏移已变化 | 用「重新检测」核对原值、上次应用值和当前读回值。确认需要保留当前设置时，选择「保留当前并结束恢复」。 |
 
 [视觉 token](../desktop/DESIGN.md) · [恢复冲突交互规格](gpu-recovery-ui.md)
+
+## CPU 封装温度
+
+直接读取适用于带封装温度传感器的 Intel Comet Lake-S（CPUID 06_A5H）。配置完成后，管理员启动 ClockCap 即可读取，Core Temp 可关闭。
+
+1. 安装 [官方签名版 PawnIO 2.2.0](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0)。
+2. 从 [PawnIO.Modules 0.2.12](https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12) 解压 `IntelMSR.bin`，放到 `%LOCALAPPDATA%\ClockCap`。支持的文件 SHA-256 为 `30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12`。
+3. 以管理员身份启动桌面，在处理器卡片查看「封装温度」。CLI 的 `probe --json` 输出 `cpu.package_temperature_celsius`，`dashboard --json` 输出 `probe.cpu.package_temperature_celsius`。设备、权限或模块检查失败时，字段为 `null`。
+
+ClockCap 从 PawnIO 的默认 Program Files 安装位置加载 DLL，核对模块字节，并只读取 Intel 温度寄存器。源码构建或切换版本时可复用已配置的驱动和模块。

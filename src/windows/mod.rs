@@ -2,6 +2,7 @@ pub(super) mod cpu;
 pub(super) mod gpu_curve;
 pub(super) mod nvidia;
 pub(super) mod nvml;
+mod pawnio_temperature;
 pub(super) mod power;
 pub(super) mod recovery;
 mod shared_memory;

@@ -21,6 +21,7 @@ pub struct Cpu {
     pub reported_mhz: RangeInclusive<u32>,
     pub max_turbo_mhz: Option<u32>,
     pub hottest_core_celsius: Option<i32>,
+    pub package_temperature_celsius: Option<i32>,
 }
 
 #[derive(Debug)]

@@ -1,6 +1,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::{size_of, transmute};
 use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr::null_mut;
 
 type Handle = *mut c_void;
@@ -58,6 +59,10 @@ pub(super) struct Library(Handle);
 impl Library {
     pub(super) fn load(name: &str) -> Result<Self, String> {
         let path = super::nvidia::system_directory()?.join(name);
+        Self::load_absolute(&path)
+    }
+
+    pub(super) fn load_absolute(path: &Path) -> Result<Self, String> {
         let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: The full path is a live, nul-terminated UTF-16 buffer. Dependencies
         // are resolved from the Windows system directory.
@@ -65,7 +70,8 @@ impl Library {
             unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if handle.is_null() {
             return Err(format!(
-                "Could not load system {name}: {}",
+                "Could not load {}: {}",
+                path.display(),
                 std::io::Error::last_os_error()
             ));
         }
