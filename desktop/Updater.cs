@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -20,20 +19,26 @@ namespace ClockCapDesktop
     {
         internal readonly string Version;
         internal readonly string FilePath;
+        internal readonly string ExpectedSha256;
+        internal readonly long ExpectedSize;
 
-        internal ReadyUpdate(string version, string filePath)
+        internal ReadyUpdate(string version, string filePath, string expectedSha256, long expectedSize)
         {
             Version = version;
             FilePath = filePath;
+            ExpectedSha256 = expectedSha256;
+            ExpectedSize = expectedSize;
         }
     }
 
     internal static class Updater
     {
-        private const string DefaultReleaseUrl = "https://api.github.com/repos/wynleywu/clockcap/releases/latest";
+        private const string ReleaseUrl = "https://api.github.com/repos/wynleywu/clockcap/releases/latest";
         private const string AssetName = "ClockCap.exe";
         private const int CheckTimeoutMs = 10000;
         private const int DownloadTimeoutMs = 90000;
+        private const int MaxTextBytes = 1024 * 1024;
+        private const long MaxBinaryBytes = 64L * 1024 * 1024;
 
         private static readonly string UpdatesRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -56,14 +61,11 @@ namespace ClockCapDesktop
         {
             try
             {
-                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
                 Version current = ParseVersion(CurrentVersionText);
                 CleanupOldUpdates(current);
 
-                string url = Environment.GetEnvironmentVariable("CLOCKCAP_UPDATE_URL");
-                if (String.IsNullOrWhiteSpace(url)) url = DefaultReleaseUrl;
-
-                string json = DownloadString(url, CheckTimeoutMs);
+                string json = DownloadString(ReleaseUrl, CheckTimeoutMs);
                 if (String.IsNullOrWhiteSpace(json)) return null;
 
                 var serializer = new JavaScriptSerializer();
@@ -87,7 +89,7 @@ namespace ClockCapDesktop
                     if (asset == null) continue;
                     string name = Bridge.Text(asset, "name");
                     string assetUrl = Bridge.Text(asset, "browser_download_url");
-                    if (String.IsNullOrWhiteSpace(name) || String.IsNullOrWhiteSpace(assetUrl)) continue;
+                    if (String.IsNullOrWhiteSpace(name) || !IsTrustedHttpsUrl(assetUrl)) continue;
 
                     if (String.Equals(name, AssetName, StringComparison.OrdinalIgnoreCase))
                     {
@@ -101,20 +103,31 @@ namespace ClockCapDesktop
                     }
                 }
 
-                if (String.IsNullOrWhiteSpace(downloadUrl)) return null;
+                if (String.IsNullOrWhiteSpace(downloadUrl) || String.IsNullOrWhiteSpace(shaUrl))
+                {
+                    CrashLog.Write("update skipped missing asset or sha256 version=" + remoteText);
+                    return null;
+                }
+                if (expectedSize <= 0 || expectedSize > MaxBinaryBytes) return null;
 
                 string expectedSha = FetchExpectedSha256(shaUrl);
+                if (String.IsNullOrEmpty(expectedSha))
+                {
+                    CrashLog.Write("update skipped sha256 unavailable version=" + remoteText);
+                    return null;
+                }
+
                 string versionDir = Path.Combine(UpdatesRoot, remoteText);
                 string targetPath = Path.Combine(versionDir, AssetName);
 
                 if (ValidateExecutable(targetPath, expectedSize, expectedSha))
-                    return new ReadyUpdate(remoteText, targetPath);
+                    return new ReadyUpdate(remoteText, targetPath, expectedSha, expectedSize);
 
                 Directory.CreateDirectory(versionDir);
                 string partPath = Path.Combine(versionDir, AssetName + "." + Process.GetCurrentProcess().Id + ".part");
                 try
                 {
-                    DownloadFile(downloadUrl, partPath, DownloadTimeoutMs);
+                    DownloadFile(downloadUrl, partPath, DownloadTimeoutMs, MaxBinaryBytes);
                     if (!ValidateExecutable(partPath, expectedSize, expectedSha))
                     {
                         CrashLog.Write("update validation failed version=" + remoteText);
@@ -123,7 +136,7 @@ namespace ClockCapDesktop
                     if (File.Exists(targetPath)) File.Delete(targetPath);
                     File.Move(partPath, targetPath);
                     CrashLog.Write("update ready version=" + remoteText);
-                    return new ReadyUpdate(remoteText, targetPath);
+                    return new ReadyUpdate(remoteText, targetPath, expectedSha, expectedSize);
                 }
                 finally
                 {
@@ -141,9 +154,10 @@ namespace ClockCapDesktop
         internal static bool ApplyAndRestart(ReadyUpdate update, out string error)
         {
             error = null;
-            if (update == null || String.IsNullOrWhiteSpace(update.FilePath) || !File.Exists(update.FilePath))
+            if (update == null || String.IsNullOrWhiteSpace(update.FilePath)
+                || !ValidateExecutable(update.FilePath, update.ExpectedSize, update.ExpectedSha256))
             {
-                error = "更新文件已失效，请稍后重试。";
+                error = "更新文件校验失败或已失效，请稍后重试。";
                 return false;
             }
 
@@ -154,29 +168,47 @@ namespace ClockCapDesktop
                 return false;
             }
 
+            string powerShell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!File.Exists(powerShell))
+            {
+                error = "未找到系统 PowerShell，无法执行自动更新。";
+                return false;
+            }
+
             try
             {
                 Directory.CreateDirectory(UpdatesRoot);
-                string scriptPath = Path.Combine(UpdatesRoot, "apply-update-" + Process.GetCurrentProcess().Id + ".ps1");
+                string scriptPath = Path.Combine(UpdatesRoot, "apply-update-" + Guid.NewGuid().ToString("N") + ".ps1");
                 string script =
-                    "param([int]$TargetPid, [string]$Source, [string]$Target, [string]$WorkDir)\r\n" +
+                    "param([int]$TargetPid, [string]$Source, [string]$Target, [string]$ExpectedSha)\r\n" +
                     "$deadline = (Get-Date).AddSeconds(15)\r\n" +
                     "while ((Get-Date) -lt $deadline) {\r\n" +
                     "    if (-not (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)) { break }\r\n" +
                     "    Start-Sleep -Milliseconds 150\r\n" +
                     "}\r\n" +
+                    "$actual = (Get-FileHash -LiteralPath $Source -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash\r\n" +
+                    "if (-not $actual -or $actual.ToLowerInvariant() -ne $ExpectedSha.ToLowerInvariant()) {\r\n" +
+                    "    Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n" +
+                    "    exit 1\r\n" +
+                    "}\r\n" +
+                    "$workDir = Split-Path -Parent $Target\r\n" +
+                    "$staged = $Target + '.updating.' + $PID\r\n" +
                     "$copied = $false\r\n" +
                     "for ($i = 0; $i -lt 24; $i++) {\r\n" +
                     "    try {\r\n" +
-                    "        Copy-Item -LiteralPath $Source -Destination $Target -Force -ErrorAction Stop\r\n" +
+                    "        Copy-Item -LiteralPath $Source -Destination $staged -Force -ErrorAction Stop\r\n" +
+                    "        Move-Item -LiteralPath $staged -Destination $Target -Force -ErrorAction Stop\r\n" +
                     "        $copied = $true\r\n" +
                     "        break\r\n" +
                     "    } catch {\r\n" +
+                    "        Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue\r\n" +
                     "        Start-Sleep -Milliseconds 250\r\n" +
                     "    }\r\n" +
                     "}\r\n" +
                     "if ($copied) {\r\n" +
-                    "    Start-Process -FilePath $Target -WorkingDirectory $WorkDir\r\n" +
+                    "    Start-Process -FilePath $Target -WorkingDirectory $workDir\r\n" +
                     "}\r\n" +
                     "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n";
 
@@ -185,15 +217,15 @@ namespace ClockCapDesktop
                 string workDir = Path.GetDirectoryName(currentExe) ?? AppDomain.CurrentDomain.BaseDirectory;
                 string arguments = String.Format(
                     CultureInfo.InvariantCulture,
-                    "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{0}\" -TargetPid {1} -Source \"{2}\" -Target \"{3}\" -WorkDir \"{4}\"",
+                    "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{0}\" -TargetPid {1} -Source \"{2}\" -Target \"{3}\" -ExpectedSha \"{4}\"",
                     scriptPath,
                     Process.GetCurrentProcess().Id,
                     update.FilePath,
                     currentExe,
-                    workDir);
+                    update.ExpectedSha256);
 
                 bool needElevation = !CanWriteDirectory(workDir);
-                var start = new ProcessStartInfo("powershell.exe", arguments)
+                var start = new ProcessStartInfo(powerShell, arguments)
                 {
                     UseShellExecute = needElevation,
                     CreateNoWindow = !needElevation,
@@ -215,6 +247,14 @@ namespace ClockCapDesktop
                 error = "无法启动更新：" + failure.Message;
                 return false;
             }
+        }
+
+        private static bool IsTrustedHttpsUrl(string url)
+        {
+            Uri uri;
+            return !String.IsNullOrWhiteSpace(url)
+                && Uri.TryCreate(url, UriKind.Absolute, out uri)
+                && String.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool CanWriteDirectory(string directory)
@@ -244,12 +284,15 @@ namespace ClockCapDesktop
             using (Stream stream = response.GetResponseStream())
             {
                 if (stream == null) return null;
-                using (var reader = new StreamReader(stream, Encoding.UTF8))
-                    return reader.ReadToEnd();
+                using (var buffer = new MemoryStream())
+                {
+                    CopyBounded(stream, buffer, MaxTextBytes);
+                    return Encoding.UTF8.GetString(buffer.ToArray());
+                }
             }
         }
 
-        private static void DownloadFile(string url, string destination, int timeoutMs)
+        private static void DownloadFile(string url, string destination, int timeoutMs, long maxBytes)
         {
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = "GET";
@@ -262,13 +305,26 @@ namespace ClockCapDesktop
             using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 if (input == null) throw new IOException("空响应流");
-                input.CopyTo(output);
+                CopyBounded(input, output, maxBytes);
+            }
+        }
+
+        private static void CopyBounded(Stream input, Stream output, long maxBytes)
+        {
+            byte[] chunk = new byte[16384];
+            long total = 0;
+            int read;
+            while ((read = input.Read(chunk, 0, chunk.Length)) > 0)
+            {
+                total += read;
+                if (total > maxBytes) throw new IOException("响应大小超出限制");
+                output.Write(chunk, 0, read);
             }
         }
 
         private static string FetchExpectedSha256(string shaUrl)
         {
-            if (String.IsNullOrWhiteSpace(shaUrl)) return null;
+            if (!IsTrustedHttpsUrl(shaUrl)) return null;
             try
             {
                 string content = DownloadString(shaUrl, CheckTimeoutMs);
@@ -288,9 +344,9 @@ namespace ClockCapDesktop
 
         private static bool ValidateExecutable(string path, long expectedSize, string expectedSha)
         {
-            if (!File.Exists(path)) return false;
+            if (String.IsNullOrEmpty(expectedSha) || !File.Exists(path)) return false;
             var info = new FileInfo(path);
-            if (info.Length < 1024) return false;
+            if (info.Length < 1024 || info.Length > MaxBinaryBytes) return false;
             if (expectedSize > 0 && info.Length != expectedSize) return false;
 
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -298,21 +354,16 @@ namespace ClockCapDesktop
                 int b0 = stream.ReadByte();
                 int b1 = stream.ReadByte();
                 if (b0 != 0x4D || b1 != 0x5A) return false;
-                if (!String.IsNullOrEmpty(expectedSha))
+                stream.Position = 0;
+                using (var sha = SHA256.Create())
                 {
-                    stream.Position = 0;
-                    using (var sha = SHA256.Create())
-                    {
-                        byte[] digest = sha.ComputeHash(stream);
-                        var sb = new StringBuilder(64);
-                        for (int i = 0; i < digest.Length; i++)
-                            sb.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
-                        if (!String.Equals(sb.ToString(), expectedSha, StringComparison.OrdinalIgnoreCase))
-                            return false;
-                    }
+                    byte[] digest = sha.ComputeHash(stream);
+                    var sb = new StringBuilder(64);
+                    for (int i = 0; i < digest.Length; i++)
+                        sb.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                    return String.Equals(sb.ToString(), expectedSha, StringComparison.OrdinalIgnoreCase);
                 }
             }
-            return true;
         }
 
         private static void CleanupOldUpdates(Version current)

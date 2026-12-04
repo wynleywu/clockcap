@@ -71,9 +71,9 @@ namespace ClockCapDesktop
             error = null;
             try
             {
-                RemoveLegacyRunKey();
                 if (!enabled)
                 {
+                    RemoveLegacyRunKey();
                     int deleteCode = RunSchtasks("/Delete /TN \"" + TaskName + "\" /F");
                     if (deleteCode != 0 && IsEnabled())
                     {
@@ -106,7 +106,11 @@ namespace ClockCapDesktop
                     "  <Actions Context=\"Author\"><Exec><Command>" + escapedExe + "</Command><Arguments>--autostart</Arguments></Exec></Actions>\r\n" +
                     "</Task>";
 
-                string tempXml = Path.Combine(Path.GetTempPath(), "clockcap-task-" + Process.GetCurrentProcess().Id + ".xml");
+                string appDataDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ClockCap");
+                Directory.CreateDirectory(appDataDir);
+                string tempXml = Path.Combine(appDataDir, "task-" + Guid.NewGuid().ToString("N") + ".xml");
                 try
                 {
                     File.WriteAllText(tempXml, xml, System.Text.Encoding.Unicode);
@@ -116,6 +120,7 @@ namespace ClockCapDesktop
                         error = "创建开机自启任务失败，请确认以管理员身份运行。";
                         return false;
                     }
+                    RemoveLegacyRunKey();
                     return true;
                 }
                 finally
@@ -169,18 +174,24 @@ namespace ClockCapDesktop
         {
             try
             {
-                var start = new ProcessStartInfo("schtasks.exe", arguments)
+                string schtasks = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    "schtasks.exe");
+                var start = new ProcessStartInfo(schtasks, arguments)
                 {
                     UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
+                    CreateNoWindow = true
                 };
                 using (var process = Process.Start(start))
                 {
                     if (process == null) return -1;
-                    process.WaitForExit(10000);
-                    return process.HasExited ? process.ExitCode : -1;
+                    if (!process.WaitForExit(10000))
+                    {
+                        try { if (!process.HasExited) process.Kill(); }
+                        catch { }
+                        return -1;
+                    }
+                    return process.ExitCode;
                 }
             }
             catch
@@ -206,14 +217,17 @@ namespace ClockCapDesktop
         private const string EventName = @"Local\ClockCap.Desktop.Activate";
 
         private Mutex mutex;
+        private bool ownsMutex;
         private EventWaitHandle activateEvent;
         private EventWaitHandle stopEvent;
         private Thread listener;
+        private bool disposed;
 
         internal bool TryAcquire(Action onActivate)
         {
             bool createdNew;
             mutex = new Mutex(true, MutexName, out createdNew);
+            ownsMutex = createdNew;
             if (!createdNew)
             {
                 try
@@ -225,6 +239,7 @@ namespace ClockCapDesktop
                 return false;
             }
 
+            disposed = false;
             activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, EventName);
             stopEvent = new ManualResetEvent(false);
             listener = new Thread(() =>
@@ -232,7 +247,15 @@ namespace ClockCapDesktop
                 WaitHandle[] handles = new WaitHandle[] { stopEvent, activateEvent };
                 while (true)
                 {
-                    int index = WaitHandle.WaitAny(handles);
+                    int index;
+                    try
+                    {
+                        index = WaitHandle.WaitAny(handles);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
                     if (index == 0) break;
                     if (onActivate != null)
                     {
@@ -248,21 +271,38 @@ namespace ClockCapDesktop
 
         public void Dispose()
         {
+            if (disposed) return;
+            disposed = true;
             try { if (stopEvent != null) stopEvent.Set(); }
             catch { }
+            try
+            {
+                if (listener != null && listener.IsAlive)
+                    listener.Join(2000);
+            }
+            catch { }
+            listener = null;
             try { if (activateEvent != null) activateEvent.Dispose(); }
             catch { }
+            activateEvent = null;
             try { if (stopEvent != null) stopEvent.Dispose(); }
             catch { }
+            stopEvent = null;
             try
             {
                 if (mutex != null)
                 {
-                    mutex.ReleaseMutex();
+                    if (ownsMutex)
+                    {
+                        try { mutex.ReleaseMutex(); }
+                        catch { }
+                        ownsMutex = false;
+                    }
                     mutex.Dispose();
                 }
             }
             catch { }
+            mutex = null;
         }
     }
 

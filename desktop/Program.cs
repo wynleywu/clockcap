@@ -166,6 +166,12 @@ namespace ClockCapDesktop
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(File));
+                if (System.IO.File.Exists(File) && new FileInfo(File).Length > 1024 * 1024)
+                {
+                    string rotated = File + ".1";
+                    if (System.IO.File.Exists(rotated)) System.IO.File.Delete(rotated);
+                    System.IO.File.Move(File, rotated);
+                }
                 System.IO.File.AppendAllText(File, DateTime.Now.ToString("o") + " " + message + Environment.NewLine);
             }
             catch { }
@@ -189,7 +195,6 @@ namespace ClockCapDesktop
         [STAThread]
         private static int Main(string[] args)
         {
-            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
             bool autoStarted = args != null && args.Any(arg => String.Equals(arg, "--autostart", StringComparison.OrdinalIgnoreCase));
             CrashLog.Write("start render=" + RenderOptions.ProcessRenderMode + " autostart=" + autoStarted);
             Dashboard dashboard = null;
@@ -578,7 +583,8 @@ namespace ClockCapDesktop
             bool open = Ui<FrameworkElement>("AdvancedView").Visibility != Visibility.Visible;
             Visible("AdvancedView", open);
             Visible("QuickView", !open);
-            Ui<Button>("AdvancedButton").Content = open ? "返回简易视图" : "高级设置";
+            Ui<Button>("AdvancedButton").Content = open ? "返回" : "高级设置";
+            UpdateHome();
         }
 
         private async void StartBackgroundUpdateCheck()
@@ -652,10 +658,12 @@ namespace ClockCapDesktop
             }
             catch (Win32Exception)
             {
+                if (singleInstance != null) singleInstance.TryAcquire(ActivateFromOtherInstance);
                 Text("StatusLine", "已取消管理员授权");
             }
             catch (Exception error)
             {
+                if (singleInstance != null) singleInstance.TryAcquire(ActivateFromOtherInstance);
                 Text("StatusLine", "无法以管理员身份重启 · " + error.Message);
             }
         }
@@ -756,9 +764,10 @@ namespace ClockCapDesktop
 
                 var observation = Bridge.Object(current.Gpu, "observation");
                 string driver = Bridge.Text(observation, "driver") ?? Bridge.Text(measured, "driver") ?? "—";
-                Text("GpuReading", "实时 " + MHz(measuredCore) + " · 驱动 " + driver
-                    + (driverPlatform.HasValue ? " · 曲线平台 " + MHz(driverPlatform) : "")
-                    + (maxCore.HasValue ? " · 驱动最大 " + MHz(maxCore) : ""));
+                string gpuClockSummary = driverPlatform.HasValue ? "曲线 " + MHz(driverPlatform)
+                    : maxCore.HasValue ? "上限 " + MHz(maxCore)
+                    : "实时 " + MHz(measuredCore);
+                Text("GpuReading", gpuClockSummary + " · 驱动 " + driver);
                 var gpuError = current.GpuError ?? Bridge.Text(current.Gpu, "observation_error") ?? Bridge.Text(observation, "offset_error");
                 var discoveryError = current.ProbeError ?? Bridge.Text(current.Probe, "nvidia_error");
                 bool showLookup = discoveryError != null || Bridge.Array(current.Probe, "nvidia_gpus").Length == 0;
@@ -1201,7 +1210,20 @@ namespace ClockCapDesktop
             Enabled("HomeGpuPercent", editable && !HomeGpuPending && gpuChosen && gpuReady);
             Enabled("HomeGpuBase", editable && !HomeGpuPending && gpuChosen && needsReference);
 
-            // 顶部状态行与主动作按钮
+            // 顶部状态行与主动作按钮（高级设置页隐藏冲突的首页主按钮，保持单页单一视觉焦点）
+            bool advancedOpen = Ui<FrameworkElement>("AdvancedView").Visibility == Visibility.Visible;
+            Shown("HomeAction", !advancedOpen);
+            if (advancedOpen)
+            {
+                Text("HomeTitle", "高级设置");
+                Ui<TextBlock>("HomeTitle").Foreground = Res("Ink");
+                Text("HomeHint", busy ? "正在读取或验证硬件状态，请稍候"
+                    : recoveryRequired ? "存在待恢复项 · 返回首页核对处理"
+                    : pending ? "当前限速中 · 返回首页可一键关闭"
+                    : "单设备精确调节与系统偏好");
+                return;
+            }
+
             string title = busy ? "正在处理…" : recoveryRequired ? "待恢复" :
                 pending ? "限速中" : !CpuReadable ? "状态暂不可用" : "未启用";
             Text("HomeTitle", title);

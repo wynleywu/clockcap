@@ -7,15 +7,31 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-release:
     runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Verify release tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          $cargoToml = Get-Content -LiteralPath 'Cargo.toml' -Raw
+          $match = [regex]::Match($cargoToml, '(?m)^\s*version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) { throw 'Could not read version from Cargo.toml.' }
+          $crateVersion = $match.Groups[1].Value
+          if ($tagVersion -ne $crateVersion) {
+            throw "Release tag '$($env:GITHUB_REF_NAME)' does not match Cargo.toml version '$crateVersion'."
+          }
+          Write-Host "Verified release version: $crateVersion"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -26,17 +42,23 @@ jobs:
       - name: Verify Rust formatting, lint, and tests
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build single-file ClockCap.exe (with optional code signing)
+      - name: Build single-file ClockCap.exe (with optional code signing on tags)
         shell: pwsh
         env:
-          CODE_SIGN_PFX_BASE64: ${{ secrets.CODE_SIGN_PFX_BASE64 }}
-          CODE_SIGN_PFX_PASSWORD: ${{ secrets.CODE_SIGN_PFX_PASSWORD }}
+          CODE_SIGN_PFX_BASE64: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.CODE_SIGN_PFX_BASE64 || '' }}
+          CODE_SIGN_PFX_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.CODE_SIGN_PFX_PASSWORD || '' }}
           CODE_SIGN_TIMESTAMP_URL: ${{ vars.CODE_SIGN_TIMESTAMP_URL }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $buildArgs = @{}
           $pfxFile = $null
           try {
@@ -52,7 +74,7 @@ jobs:
               }
               Write-Host 'Code signing enabled via CODE_SIGN_PFX_BASE64.'
             } else {
-              Write-Host 'CODE_SIGN_PFX_BASE64 not configured; building unsigned ClockCap.exe.'
+              Write-Host 'Building unsigned ClockCap.exe (signing runs on v* tags when CODE_SIGN_PFX_BASE64 is configured).'
               # Optional: plug in SignPath Foundation (signpath/github-action-submit-signing-request)
               # or Azure Trusted Signing (azure/trusted-signing-action) here before generating SHA256SUMS.txt.
             }

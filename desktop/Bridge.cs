@@ -40,13 +40,6 @@ namespace ClockCapDesktop
                 if (!String.IsNullOrEmpty(cachedCli) && File.Exists(cachedCli))
                     return cachedCli;
 
-                string overridePath = Environment.GetEnvironmentVariable("CLOCKCAP_CLI_PATH");
-                if (!String.IsNullOrWhiteSpace(overridePath) && File.Exists(overridePath))
-                {
-                    cachedCli = overridePath;
-                    return cachedCli;
-                }
-
                 byte[] embedded = ReadEmbeddedCli();
                 if (embedded != null && embedded.Length > 0)
                 {
@@ -75,14 +68,15 @@ namespace ClockCapDesktop
 
         private static string EnsureExtractedCli(byte[] bytes)
         {
-            string hash = ShortSha256(bytes);
+            string fullHash = FullSha256(bytes);
+            string hash = fullHash.Substring(0, 16);
             string root = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ClockCap", "bin");
             string dir = Path.Combine(root, hash);
             string target = Path.Combine(dir, "clockcap.exe");
 
-            if (!File.Exists(target) || new FileInfo(target).Length != bytes.Length)
+            if (!MatchesFileSha256(target, bytes.Length, fullHash))
             {
                 Directory.CreateDirectory(dir);
                 string temp = Path.Combine(dir, "clockcap." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N") + ".tmp");
@@ -95,7 +89,7 @@ namespace ClockCapDesktop
                     }
                     catch (IOException)
                     {
-                        if (!File.Exists(target) || new FileInfo(target).Length != bytes.Length)
+                        if (!MatchesFileSha256(target, bytes.Length, fullHash))
                         {
                             File.Copy(temp, target, true);
                         }
@@ -110,6 +104,28 @@ namespace ClockCapDesktop
 
             CleanupOldCliVersions(root, hash);
             return target;
+        }
+
+        private static bool MatchesFileSha256(string path, long expectedLength, string expectedSha256)
+        {
+            try
+            {
+                if (!File.Exists(path)) return false;
+                if (new FileInfo(path).Length != expectedLength) return false;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var sha = SHA256.Create())
+                {
+                    byte[] digest = sha.ComputeHash(stream);
+                    var sb = new StringBuilder(64);
+                    for (int i = 0; i < digest.Length; i++)
+                        sb.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                    return String.Equals(sb.ToString(), expectedSha256, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static void CleanupOldCliVersions(string root, string currentHash)
@@ -128,13 +144,13 @@ namespace ClockCapDesktop
             catch { }
         }
 
-        private static string ShortSha256(byte[] bytes)
+        private static string FullSha256(byte[] bytes)
         {
             using (var sha = SHA256.Create())
             {
                 byte[] digest = sha.ComputeHash(bytes);
-                var sb = new StringBuilder(16);
-                for (int i = 0; i < 8 && i < digest.Length; i++)
+                var sb = new StringBuilder(64);
+                for (int i = 0; i < digest.Length; i++)
                     sb.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
                 return sb.ToString();
             }

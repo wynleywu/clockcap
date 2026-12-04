@@ -7,6 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $repository = Split-Path -Parent $PSScriptRoot
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $repository 'target/desktop'
@@ -51,7 +52,7 @@ function Invoke-CodeSign {
         $signArgs['TimestampServer'] = $TimestampUrl
     }
     $result = Set-AuthenticodeSignature @signArgs
-    if ($result.Status -ne 'Valid' -and $result.Status -ne 'UnknownError') {
+    if ($result.Status -ne 'Valid') {
         throw "Authenticode signing failed for '$FilePath': $($result.Status) ($($result.StatusMessage))"
     }
 }
@@ -169,7 +170,6 @@ try {
     ) | Set-Content -LiteralPath $versionFile -Encoding UTF8
 
     $cliBinary = Join-Path $repository 'target/x86_64-pc-windows-msvc/release/clockcap.exe'
-    $licenseFile = Join-Path $repository 'LICENSE'
     Invoke-CodeSign -FilePath $cliBinary -Certificate $signingCert
 
     $lhmDir = Join-Path $objDir 'lhm'
@@ -178,7 +178,6 @@ try {
     $lhmProbeArgs = @(
         '/nologo', '/target:exe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/warnaserror+', "/out:$lhmProbe",
-        "/win32manifest:$(Join-Path $PSScriptRoot 'app.manifest')",
         "/reference:$(Join-Path $framework 'System.Web.Extensions.dll')"
     )
     foreach ($dll in $lhmDlls) {
@@ -187,6 +186,7 @@ try {
     $lhmProbeArgs += (Join-Path $PSScriptRoot 'LhmProbe.cs')
     & $compiler @lhmProbeArgs
     if ($LASTEXITCODE -ne 0) { throw "ClockCap LHM probe build failed ($LASTEXITCODE)." }
+    Invoke-CodeSign -FilePath $lhmProbe -Certificate $signingCert
 
     $parseCheck = Join-Path $objDir 'LibreTemperaturesCheck.exe'
     $parseCheckArgs = @(
@@ -226,7 +226,6 @@ try {
         "/resource:$(Join-Path $PSScriptRoot 'MainWindow.xaml'),ClockCap.MainWindow.xaml",
         "/resource:$(Join-Path $PSScriptRoot 'ClockCap.ico'),ClockCap.ClockCap.ico",
         "/resource:$cliBinary,ClockCap.clockcap.exe",
-        "/resource:$licenseFile,ClockCap.LICENSE",
         "/resource:$lhmProbe,ClockCap.lhm.ClockCap.Lhm.exe"
     )
     foreach ($dll in $lhmDlls) {
@@ -246,5 +245,8 @@ try {
     Write-Output $desktop
 }
 finally {
+    if ($null -ne $signingCert) {
+        $signingCert.Dispose()
+    }
     Pop-Location
 }

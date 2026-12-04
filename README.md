@@ -4,16 +4,16 @@ ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CP
 
 ## Windows 桌面界面
 
-从 [GitHub Releases](https://github.com/wynleywu/clockcap/releases) 下载 Windows x64 ZIP，解压后运行 `ClockCap.Desktop.exe`。也可以在仓库根目录从源码构建。
+从 [GitHub Releases](https://github.com/wynleywu/clockcap/releases) 下载单文件 `ClockCap.exe` 即可直接运行（默认请求管理员权限），也可以在仓库根目录从源码构建。
 
 ```powershell
 .\desktop\build.ps1
-.\target\desktop\ClockCap.Desktop.exe
+.\target\desktop\ClockCap.exe
 ```
 
-构建使用 Windows x64 的系统 .NET Framework 编译器及 Rust MSVC 工具链。运行时把 `ClockCap.Desktop.exe` 和 `clockcap.exe` 保持在同一目录。桌面窗口可直接查看 CPU、GPU 和读回状态。CPU 限频与 RTX 3090 写入需用同一 Windows 账户以管理员身份启动桌面程序。
+构建使用 Windows x64 的系统 .NET Framework 编译器及 Rust MSVC 工具链，并将 `clockcap.exe` 与只读温度组件内嵌为单一 `ClockCap.exe`。桌面默认开启关闭隐藏到系统托盘（支持单实例唤醒），后台静默检查 GitHub Releases 更新并校验 `SHA256SUMS.txt` 后可在底栏单击重启升级。
 
-首页提供 80–100% 滑条及启动、关闭与恢复入口。CPU 按参考频率设置上限。显卡按读取到的曲线平台换算降幅，检测到外部曲线冲突或无法确认时会停用显卡写入，CPU 可单独操作。高级设置提供 CPU MHz 上限、显卡负偏移和 UUID 查询。[桌面构建与排障](docs/desktop.md) · [GPU 兼容表](docs/gpu-compatibility.md)
+首页提供 80–100% 滑条及启动、关闭与恢复入口。CPU 按参考频率设置上限。显卡按读取到的曲线平台换算降幅，检测到外部曲线冲突或无法确认时会停用显卡写入，CPU 可单独操作。高级设置提供 CPU MHz 上限、显卡负偏移、UUID 查询、开机自启与托盘驻留开关。[桌面构建与排障](docs/desktop.md) · [GPU 兼容表](docs/gpu-compatibility.md)
 
 桌面卡片显示 NVIDIA 显卡核心温度，以及受支持 Intel 处理器的封装温度。其他 CPU 和 AMD、Intel 显卡可通过内嵌的 LibreHardwareMonitorLib 读取温度。[CPU 温度设置](docs/desktop.md#cpu-封装温度) · [LHM 温度](docs/desktop.md#librehardwaremonitor-温度)
 

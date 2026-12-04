@@ -6,10 +6,18 @@
 
 ```powershell
 .\desktop\build.ps1
-.\target\desktop\ClockCap.Desktop.exe
+.\target\desktop\ClockCap.exe
 ```
 
-需要 Windows x64、系统 .NET Framework x64 C# 编译器，以及 Rust 的 `x86_64-pc-windows-msvc` 工具链。构建目录默认是 `target/desktop`，可以用 `-OutputDirectory` 指定其他目录。源码构建和发行 ZIP 都把桌面程序与同次构建的 `clockcap.exe` 放在同一目录。
+需要 Windows x64、系统 .NET Framework x64 C# 编译器，以及 Rust 的 `x86_64-pc-windows-msvc` 工具链。构建目录默认是 `target/desktop`，可用 `-OutputDirectory` 指定其他目录。构建脚本会从 `Cargo.toml` 同步版本号，并将 `clockcap.exe`、`ClockCap.Lhm.exe` 及其依赖内嵌进单一 `ClockCap.exe`（嵌入 `requireAdministrator` 清单，双击默认以管理员权限运行）。首次运行时按 SHA-256 自动释放核心引擎至 `%LOCALAPPDATA%\ClockCap\bin\<hash>\clockcap.exe` 并自动清理旧版本缓存。
+
+可选代码签名支持通过 `-SignThumbprint` 或 `-SignPfxPath` / `-SignPfxPassword` 参数依次签名内嵌引擎、`ClockCap.Lhm.exe` 与外层 `ClockCap.exe`。推送 `v*` 标签时，`.github/workflows/release.yml` 会校验标签与 `Cargo.toml` 版本一致、运行 Rust 全套验证并自动发布 `ClockCap.exe` 与 `SHA256SUMS.txt` 到 GitHub Releases。
+
+## 托盘驻留、开机自启与自动更新
+
+- **隐藏到托盘（默认开启）**：关闭窗口时隐藏到系统托盘图标而非退出；单击/双击托盘图标或再次启动 `ClockCap.exe` 会唤醒已有实例，右键托盘菜单提供「显示 ClockCap」和「退出」。可在高级设置中关闭。
+- **开机自启**：在高级设置开启后，通过 Windows 任务计划程序创建 `ClockCap` 登录任务（`RunLevel=HighestAvailable`，允许电池供电运行，带 `--autostart` 参数），开机免 UAC 弹窗静默启动；若同时开启隐藏到托盘，则直接驻留托盘不弹主窗口。程序移动路径后下次启动自动同步任务路径。
+- **后台静默自动更新**：启动后在后台检查 GitHub Releases 最新正式版（仅 HTTPS，强制核对 `SHA256SUMS.txt` 后才缓存至 `%LOCALAPPDATA%\ClockCap\updates\`）。就绪后在底栏显示「重启更新 vX.Y.Z」，单击即二次校验哈希、原地替换 `ClockCap.exe` 并重启。
 
 ## 状态与操作
 
@@ -37,12 +45,12 @@ WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方
 
 | 现象 | 处理 |
 | --- | --- |
-| 桌面窗口报告 CLI 缺失或 JSON 版本不匹配 | 重新构建，确认两个可执行文件来自同一次构建并在同一目录。 |
+| 桌面窗口报告 CLI 缺失或 JSON 版本不匹配 | 重新执行 `.\desktop\build.ps1` 构建最新单文件 `ClockCap.exe`，并清理 `%LOCALAPPDATA%\ClockCap\bin` 后重试。 |
 | NVIDIA 自动探测失败或列表为空 | 查看状态栏中的探测错误。已知 GPU UUID 时，可粘贴到「查询 UUID」旁的输入框，直接读取该卡状态和恢复记录。 |
 | CPU 或 RTX 3090 写入按钮不可用 | 以同一个 Windows 账户用管理员权限启动桌面程序。GPU 还需核对 [兼容表](gpu-compatibility.md) 中的型号与驱动。 |
 | 显卡提示曲线冲突或曲线不可确认 | 在调校工具内确认所需配置，再点「刷新状态」。要保留自定义曲线时，可以继续用 ClockCap 单独管理 CPU。 |
 | CPU 恢复提示原方案不存在 | 在 Windows 电源选项中改选其他方案，再点「重新检测」。临时方案不再活动后可「完成恢复」。 |
-| 桌面窗口打开后立刻消失 | 重新构建并启动最新的 `ClockCap.Desktop.exe`。查看 `%LOCALAPPDATA%\ClockCap\desktop.log`。界面使用软件渲染，且不会定时反复初始化 NVML。 |
+| 桌面窗口打开后立刻消失 | 重新构建并启动最新的 `ClockCap.exe`。查看 `%LOCALAPPDATA%\ClockCap\desktop.log`。界面使用软件渲染，且不会定时反复初始化 NVML。 |
 | GPU 恢复卡显示旧版记录 | 按 [README 的 GPU 恢复说明](../README.md#gpu-图形时钟负偏移)，使用 CLI 按 UUID 处理。 |
 | GPU 恢复发现偏移已变化 | 用「重新检测」核对原值、上次应用值和当前读回值。确认需要保留当前设置时，选择「保留当前并结束恢复」。 |
 
