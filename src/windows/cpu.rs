@@ -79,7 +79,20 @@ pub(crate) fn probe() -> Result<Cpu, String> {
         name: processor_name(),
         sampled_logical_processors,
         reported_mhz: minimum..=maximum,
+        max_turbo_mhz: max_turbo_mhz(maximum),
     })
+}
+
+fn max_turbo_mhz(base_mhz: u32) -> Option<u32> {
+    if __cpuid(0).eax < 0x16 {
+        return None;
+    }
+    let max_mhz = __cpuid(0x16).ebx & 0xFFFF;
+    valid_turbo_mhz(max_mhz, base_mhz)
+}
+
+fn valid_turbo_mhz(candidate: u32, base_mhz: u32) -> Option<u32> {
+    (candidate >= base_mhz && candidate <= 20_000 && candidate > 0).then_some(candidate)
 }
 
 fn processor_name() -> Option<String> {

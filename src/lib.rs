@@ -11,11 +11,15 @@ pub mod cpu_policy;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod gpu_offset;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use windows::gpu_curve::CurveStatus;
+
 #[derive(Debug)]
 pub struct Cpu {
     pub name: Option<String>,
     pub sampled_logical_processors: usize,
     pub reported_mhz: RangeInclusive<u32>,
+    pub max_turbo_mhz: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -24,6 +28,7 @@ pub struct NvidiaGpu {
     pub uuid: String,
     pub driver_version: String,
     pub core_mhz: Option<u32>,
+    pub max_core_mhz: Option<u32>,
     pub memory_mhz: Option<u32>,
 }
 
@@ -52,6 +57,7 @@ pub struct DashboardReport {
     pub cpu: Result<cpu_policy::CpuStatus, String>,
     pub gpu_uuid: Option<String>,
     pub gpu: Option<Result<gpu_offset::GpuStatus, String>>,
+    pub gpu_curve: Option<CurveStatus>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -70,11 +76,18 @@ pub fn dashboard(requested_gpu: Option<&str>) -> DashboardReport {
         Ok(nvml) => gpu_offset::status_on(nvml, uuid),
         Err(_) => gpu_offset::status(uuid),
     });
+    let gpu_curve = gpu_uuid.as_deref().and_then(|uuid| {
+        let device = session.0.as_ref().ok()?.device(uuid).ok()?;
+        let driver = session.0.as_ref().ok()?.driver_version().ok()?;
+        let verified = gpu_offset::verified_pair(&device.name().ok()?, &driver);
+        Some(windows::gpu_curve::observe(&device, verified))
+    });
     DashboardReport {
         probe,
         cpu,
         gpu_uuid,
         gpu,
+        gpu_curve,
     }
 }
 

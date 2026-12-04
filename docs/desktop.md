@@ -9,13 +9,21 @@
 .\target\desktop\ClockCap.Desktop.exe
 ```
 
-需要 Windows x64、系统 .NET Framework x64 C# 编译器，以及 Rust 的 `x86_64-pc-windows-msvc` 工具链。构建目录默认是 `target/desktop`，可以用 `-OutputDirectory` 指定其他目录。桌面程序和配套的 `clockcap.exe` 应来自同一次构建并放在同一目录。
+需要 Windows x64、系统 .NET Framework x64 C# 编译器，以及 Rust 的 `x86_64-pc-windows-msvc` 工具链。构建目录默认是 `target/desktop`，可以用 `-OutputDirectory` 指定其他目录。源码构建和发行 ZIP 都把桌面程序与同次构建的 `clockcap.exe` 放在同一目录。
 
 ## 状态与操作
 
 WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方案和选中 GPU 的偏移与恢复记录。写入完成后会再次调用该命令并确认配置值。单独的 `probe --json`、`cpu status --json` 和 `gpu offset status` 仍可供终端使用。实测负载频率另见 [CPU 实机记录](../README.md#实机记录) 和 [GPU 兼容表](gpu-compatibility.md)。
 
 硬件写入和恢复仍由 Rust CLI 执行。只读命令超时 30 秒，写入命令超时 60 秒；超时后结束 CLI 进程并等待退出。CPU 与 GPU 写入都需要以管理员身份启动桌面程序。桌面使用软件渲染，避免与 NVML 共用 GPU 驱动时窗口消失。`dashboard` 在同一次 CLI 进程内复用一个 NVML 会话，并且不在退出前调用 `nvmlShutdown`。窗口不再每 5 秒自动刷新，请用「刷新状态」或写入完成后的自动读回。异常会写入 `%LOCALAPPDATA%\ClockCap\desktop.log`。CPU 恢复通过 `--if-scheme <GUID>` 核对原先显示的临时电源方案。GPU 恢复及结束恢复通过 `--if-record <ID>` 核对记录身份。两种检查都在恢复锁内进行。记录已变化时，刷新状态后再选择操作。
+
+### 显卡百分比参考与外部调校
+
+首页两个滑条范围都是 80–100%。CPU 优先使用 CPUID 提供的有效最大睿频，以 Windows 电源管理报告值作为备用参考。显卡使用当前可确认的驱动图形时钟曲线平台，按参考频率与保留百分比换算 MHz 降幅。曲线可核对但没有平台时，可给当前选中的显卡手动填写参考值。100% 跳过显卡写入。高级视图单独展示实时频率、平台和可读取的驱动最大时钟。
+
+当前驱动曲线读取适用于 RTX 3090 / 610.88。发现 Afterburner 自定义曲线或驱动逐点偏移明显不一致时，界面显示可读取的曲线来源并禁用显卡调整。曲线状态无法确认时也暂停显卡写入。CLI 在恢复锁内检查曲线，并在写入前再次核对偏移。已有恢复记录会保留，处理器可以独立操作。Afterburner 检测依赖可见的运行进程和共享内存，其他工具的检测限于驱动可读回的逐点调整。外部工具仍可能在两次驱动调用之间改写设置。
+
+`dashboard --json` 的 `gpu_curve` 属于选中 UUID，可为空。对象内 `driver_mhz` 和 `afterburner_mhz` 是各自识别到的平台，可独立为空。显卡写入要求 `conflict` 为 `false` 且 `error` 为 `null`，并通过原有权限与驱动检查。单独的 `gpu offset status` 查询偏移及恢复记录。
 
 ## 排障
 
@@ -24,6 +32,7 @@ WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方
 | 桌面窗口报告 CLI 缺失或 JSON 版本不匹配 | 重新构建，确认两个可执行文件来自同一次构建并在同一目录。 |
 | NVIDIA 自动探测失败或列表为空 | 查看状态栏中的探测错误。已知 GPU UUID 时，可粘贴到「查询 UUID」旁的输入框，直接读取该卡状态和恢复记录。 |
 | CPU 或 RTX 3090 写入按钮不可用 | 以同一个 Windows 账户用管理员权限启动桌面程序。GPU 还需核对 [兼容表](gpu-compatibility.md) 中的型号与驱动。 |
+| 显卡提示曲线冲突或曲线不可确认 | 在调校工具内确认所需配置，再点「刷新状态」。要保留自定义曲线时，可以继续用 ClockCap 单独管理 CPU。 |
 | CPU 恢复提示原方案不存在 | 在 Windows 电源选项中改选其他方案，再点「重新检测」。临时方案不再活动后可「完成恢复」。 |
 | 桌面窗口打开后立刻消失 | 重新构建并启动最新的 `ClockCap.Desktop.exe`。查看 `%LOCALAPPDATA%\ClockCap\desktop.log`。界面使用软件渲染，且不会定时反复初始化 NVML。 |
 | GPU 恢复卡显示旧版记录 | 按 [README 的 GPU 恢复说明](../README.md#gpu-图形时钟负偏移)，使用 CLI 按 UUID 处理。 |

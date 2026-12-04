@@ -19,8 +19,17 @@ pub(super) fn print_dashboard(report: DashboardReport) -> ExitCode {
         Some(Err(error)) => error_json(GPU, &error),
         None => "null".into(),
     };
+    let curve = nullable(report.gpu_curve.map(|curve| {
+        format!(
+            "{{\"driver_mhz\":{},\"afterburner_mhz\":{},\"conflict\":{},\"error\":{}}}",
+            nullable(curve.driver_mhz.map(|value| value.to_string())),
+            nullable(curve.afterburner_mhz.map(|value| value.to_string())),
+            curve.conflict,
+            nullable(curve.error.as_deref().map(quote))
+        )
+    }));
     println!(
-        "{{\"schema_version\":1,\"kind\":\"dashboard\",\"ok\":true,\"gpu_uuid\":{},\"probe\":{},\"cpu\":{},\"gpu\":{gpu}}}",
+        "{{\"schema_version\":1,\"kind\":\"dashboard\",\"ok\":true,\"gpu_uuid\":{},\"probe\":{},\"cpu\":{},\"gpu\":{gpu},\"gpu_curve\":{curve}}}",
         nullable(report.gpu_uuid.as_deref().map(quote)),
         probe_json(&report.probe),
         match report.cpu {
@@ -33,8 +42,9 @@ pub(super) fn print_dashboard(report: DashboardReport) -> ExitCode {
 
 fn probe_json(report: &ProbeReport) -> String {
     let cpu = nullable(report.cpu.as_ref().ok().map(|cpu| format!(
-        "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"sampled_logical_processors\":{}}}",
+        "{{\"name\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"max_turbo_mhz\":{},\"sampled_logical_processors\":{}}}",
         nullable(cpu.name.as_deref().map(quote)), cpu.reported_mhz.start(), cpu.reported_mhz.end(),
+        nullable(cpu.max_turbo_mhz.map(|mhz| mhz.to_string())),
         cpu.sampled_logical_processors
     )));
     let cpu_error = nullable(report.cpu.as_ref().err().map(|error| quote(error)));
@@ -47,9 +57,10 @@ fn probe_json(report: &ProbeReport) -> String {
     let nvidia =
         nullable(report.nvidia_gpus.as_ref().ok().map(|gpus| {
             let entries = gpus.iter().map(|gpu| format!(
-            "{{\"name\":{},\"uuid\":{},\"driver\":{},\"core_mhz\":{},\"memory_mhz\":{}}}",
+            "{{\"name\":{},\"uuid\":{},\"driver\":{},\"core_mhz\":{},\"max_core_mhz\":{},\"memory_mhz\":{}}}",
             quote(&gpu.name), quote(&gpu.uuid), quote(&gpu.driver_version),
             nullable(gpu.core_mhz.map(|mhz| mhz.to_string())),
+            nullable(gpu.max_core_mhz.map(|mhz| mhz.to_string())),
             nullable(gpu.memory_mhz.map(|mhz| mhz.to_string()))
         )).collect::<Vec<_>>().join(",");
             format!("[{entries}]")
@@ -247,6 +258,7 @@ mod tests {
                     name: Some("CPU".into()),
                     sampled_logical_processors: 1,
                     reported_mhz: 3700..=3700,
+                    max_turbo_mhz: Some(5300),
                 }),
                 windows_display_adapters: vec!["Adapter".into()],
                 nvidia_gpus: Ok(vec![NvidiaGpu {
@@ -254,6 +266,7 @@ mod tests {
                     uuid: "GPU-00000000-0000-0000-0000-000000000001".into(),
                     driver_version: "610.88".into(),
                     core_mhz: Some(1710),
+                    max_core_mhz: Some(1980),
                     memory_mhz: Some(9751),
                 }]),
             },
@@ -263,6 +276,7 @@ mod tests {
                 recovery: None,
             }),
             gpu_uuid: Some("GPU-00000000-0000-0000-0000-000000000001".into()),
+            gpu_curve: None,
             gpu: Some(Err("device unavailable".into())),
         };
         let gpu = match report.gpu {

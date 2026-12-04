@@ -11,6 +11,7 @@ type DeviceByIndex = unsafe extern "C" fn(u32, *mut Handle) -> i32;
 type DeviceByUuid = unsafe extern "C" fn(*const c_char, *mut Handle) -> i32;
 type DeviceName = unsafe extern "C" fn(Handle, *mut c_char, u32) -> i32;
 type ClockInfo = unsafe extern "C" fn(Handle, u32, *mut u32) -> i32;
+type ReadPciInfo = unsafe extern "C" fn(Handle, *mut PciInfo) -> i32;
 type ClockOffsets = unsafe extern "C" fn(Handle, *mut ClockOffset) -> i32;
 type ErrorString = unsafe extern "C" fn(i32) -> *const c_char;
 
@@ -52,11 +53,11 @@ unsafe extern "system" {
     fn GetProcAddress(module: Handle, symbol: *const c_char) -> *const c_void;
 }
 
-struct Library(Handle);
+pub(super) struct Library(Handle);
 
 impl Library {
-    fn load() -> Result<Self, String> {
-        let path = super::nvidia::system_directory()?.join("nvml.dll");
+    pub(super) fn load(name: &str) -> Result<Self, String> {
+        let path = super::nvidia::system_directory()?.join(name);
         let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: The full path is a live, nul-terminated UTF-16 buffer. Dependencies
         // are resolved from the Windows system directory.
@@ -64,20 +65,48 @@ impl Library {
             unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if handle.is_null() {
             return Err(format!(
-                "Could not load system NVML: {}",
+                "Could not load system {name}: {}",
                 std::io::Error::last_os_error()
             ));
         }
         Ok(Self(handle))
     }
 
-    fn symbol(&self, name: &CStr) -> Result<*const c_void, String> {
+    pub(super) fn symbol(&self, name: &CStr) -> Result<*const c_void, String> {
         // SAFETY: The module reference remains live and the symbol name is nul-terminated.
         let address = unsafe { GetProcAddress(self.0, name.as_ptr()) };
         if address.is_null() {
-            return Err(format!("NVML does not export {}", name.to_string_lossy()));
+            return Err(format!(
+                "Missing system driver export {}",
+                name.to_string_lossy()
+            ));
         }
         Ok(address)
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct PciInfo {
+    legacy_id: [u8; 16],
+    pub domain: u32,
+    pub bus: u32,
+    pub device: u32,
+    pub device_vendor: u32,
+    pub subsystem: u32,
+    bus_id: [u8; 32],
+}
+
+impl PciInfo {
+    pub fn function(&self) -> Option<u32> {
+        CStr::from_bytes_until_nul(&self.bus_id)
+            .ok()?
+            .to_str()
+            .ok()?
+            .rsplit_once('.')?
+            .1
+            .parse()
+            .ok()
     }
 }
 
@@ -89,6 +118,8 @@ pub(crate) struct Nvml {
     device_name: DeviceName,
     device_uuid: DeviceName,
     clock_info: ClockInfo,
+    max_clock_info: Option<ClockInfo>,
+    pci_info: Option<ReadPciInfo>,
     read_offsets: ClockOffsets,
     write_offsets: Option<ClockOffsets>,
     error_string: ErrorString,
@@ -100,7 +131,7 @@ impl Nvml {
     }
 
     pub(crate) fn open() -> Result<Self, String> {
-        let library = Library::load()?;
+        let library = Library::load("nvml.dll")?;
         // SAFETY: Each function type matches its named NVML C export. The functions
         // are stored with the module handle and will not escape its lifetime.
         unsafe {
@@ -115,6 +146,10 @@ impl Nvml {
             let device_name: DeviceName = transmute(library.symbol(c"nvmlDeviceGetName")?);
             let device_uuid: DeviceName = transmute(library.symbol(c"nvmlDeviceGetUUID")?);
             let clock_info: ClockInfo = transmute(library.symbol(c"nvmlDeviceGetClockInfo")?);
+            let max_clock_info = library
+                .symbol(c"nvmlDeviceGetMaxClockInfo")
+                .ok()
+                .map(|address| transmute::<*const c_void, ClockInfo>(address));
             let read_offsets: ClockOffsets =
                 transmute(library.symbol(c"nvmlDeviceGetClockOffsets")?);
             let write_offsets = library
@@ -131,6 +166,11 @@ impl Nvml {
                 device_name,
                 device_uuid,
                 clock_info,
+                max_clock_info,
+                pci_info: library
+                    .symbol(c"nvmlDeviceGetPciInfo_v3")
+                    .ok()
+                    .map(|address| transmute::<*const c_void, ReadPciInfo>(address)),
                 read_offsets,
                 write_offsets,
                 error_string,
@@ -228,6 +268,36 @@ impl Device<'_> {
         }
         check(self.nvml.error_string, status, "Read NVIDIA clock")?;
         Ok(Some(mhz))
+    }
+
+    pub(crate) fn max_clock_mhz(&self, clock_type: u32) -> Result<Option<u32>, String> {
+        let Some(read) = self.nvml.max_clock_info else {
+            return Ok(None);
+        };
+        let mut mhz = 0;
+        // SAFETY: The device is live and mhz is a valid output u32.
+        let status = unsafe { read(self.handle, clock_type, &mut mhz) };
+        if status == NVML_ERROR_NOT_SUPPORTED || status == NVML_ERROR_NOT_FOUND {
+            return Ok(None);
+        }
+        check(self.nvml.error_string, status, "Read NVIDIA max clock")?;
+        Ok((mhz > 0).then_some(mhz))
+    }
+
+    pub(super) fn pci_info(&self) -> Result<PciInfo, String> {
+        let read = self
+            .nvml
+            .pci_info
+            .ok_or("NVML does not expose PCI device identity")?;
+        let mut pci = PciInfo::default();
+        // SAFETY: The device is live and pci uses the nvmlPciInfo_t v3 C layout.
+        let status = unsafe { read(self.handle, &mut pci) };
+        check(
+            self.nvml.error_string,
+            status,
+            "Read NVIDIA PCI device identity",
+        )?;
+        Ok(pci)
     }
 
     pub(crate) fn offsets(&self) -> Result<[ClockOffset; PSTATE_COUNT], String> {

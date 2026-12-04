@@ -27,6 +27,7 @@ impl OffsetSnapshot {
 
 trait OffsetBackend {
     fn snapshot(&self) -> Result<OffsetSnapshot, String>;
+    fn check_curve(&mut self) -> Result<(), String>;
     fn write(&mut self, value: i32) -> Result<(), String>;
 }
 
@@ -38,6 +39,10 @@ impl OffsetBackend for Device<'_> {
             maximum: offsets.iter().map(|entry| entry.max).min().unwrap(),
             values: offsets.map(|entry| entry.value),
         })
+    }
+
+    fn check_curve(&mut self) -> Result<(), String> {
+        crate::windows::gpu_curve::ensure_write_safe(self)
     }
 
     fn write(&mut self, value: i32) -> Result<(), String> {
@@ -171,7 +176,7 @@ fn eligible_device<'a>(nvml: &'a Nvml, uuid: &str, driver: &str) -> Result<Devic
     Ok(device)
 }
 
-fn verified_pair(model: &str, driver: &str) -> bool {
+pub(crate) fn verified_pair(model: &str, driver: &str) -> bool {
     model == MODEL && driver == DRIVER
 }
 
@@ -338,18 +343,14 @@ fn apply_offset(
     if original == requested {
         return Ok(GpuApplied::AlreadyPresent { mhz: requested });
     }
+    backend.check_curve()?;
     let id = WindowsPower.new_id()?;
     journal.create(&format!(
         "2\n{uuid}\n{driver}\n{original}\n{requested}\n{id}\n"
     ))?;
-    match backend.snapshot() {
-        Ok(current) if current.values == snapshot.values => {}
-        state => {
-            journal.clear()?;
-            return Err(state
-                .err()
-                .unwrap_or_else(|| "GPU offset changed before apply".into()));
-        }
+    if let Err(error) = confirm_gpu_write(backend, original, requested) {
+        journal.clear()?;
+        return Err(error);
     }
 
     let result = backend.write(requested).and_then(|()| {
@@ -475,6 +476,7 @@ fn restore_offset(
         RecoveryState::ReadyToRestore => {}
         _ => unreachable!("offset_state only compares the observed offsets"),
     }
+    confirm_gpu_write(backend, requested, original)?;
     backend.write(original)?;
     if backend.snapshot()?.values != [original; PSTATE_COUNT] {
         return Err(
@@ -483,6 +485,19 @@ fn restore_offset(
     }
     journal.clear()?;
     Ok(GpuRestore::Restored { mhz: original })
+}
+
+fn confirm_gpu_write(
+    backend: &mut impl OffsetBackend,
+    expected: i32,
+    target: i32,
+) -> Result<(), String> {
+    backend.check_curve()?;
+    let current = backend.snapshot()?;
+    if current.values != [expected; PSTATE_COUNT] || !current.accepts(target) {
+        return Err("GPU offsets or limits changed before write".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -497,6 +512,7 @@ mod tests {
         values: [i32; PSTATE_COUNT],
         writes: Vec<i32>,
         fail: bool,
+        change_on_curve_check: Option<(usize, i32)>,
     }
 
     impl MockGpu {
@@ -505,11 +521,23 @@ mod tests {
                 values: [value; PSTATE_COUNT],
                 writes: Vec::new(),
                 fail: false,
+                change_on_curve_check: None,
             }
         }
     }
 
     impl OffsetBackend for MockGpu {
+        fn check_curve(&mut self) -> Result<(), String> {
+            if let Some((remaining, value)) = self.change_on_curve_check.take() {
+                if remaining == 1 {
+                    self.values.fill(value);
+                } else {
+                    self.change_on_curve_check = Some((remaining - 1, value));
+                }
+            }
+            Ok(())
+        }
+
         fn snapshot(&self) -> Result<OffsetSnapshot, String> {
             Ok(OffsetSnapshot {
                 values: self.values,
@@ -543,6 +571,31 @@ mod tests {
         let dir = journal.path.parent().unwrap().to_owned();
         drop(journal);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn apply_does_not_rollback_an_external_change_to_the_requested_offset() {
+        let journal = test_journal();
+        let mut gpu = MockGpu::new(0);
+        gpu.change_on_curve_check = Some((2, -100));
+        let error = apply_offset(&mut gpu, &journal, UUID, "610.88", -100).unwrap_err();
+        assert!(error.contains("changed before write"));
+        assert!(gpu.writes.is_empty());
+        assert!(!journal.path.exists());
+        cleanup(journal);
+    }
+
+    #[test]
+    fn restore_keeps_the_record_when_offsets_change_during_curve_check() {
+        let journal = test_journal();
+        let mut gpu = MockGpu::new(0);
+        apply_offset(&mut gpu, &journal, UUID, "610.88", -100).unwrap();
+        gpu.change_on_curve_check = Some((1, -50));
+        let error = restore_offset(&mut gpu, &journal, 0, -100).unwrap_err();
+        assert!(error.contains("changed before write"));
+        assert_eq!(gpu.writes, [-100]);
+        assert!(journal.path.exists());
+        cleanup(journal);
     }
 
     #[test]

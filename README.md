@@ -4,6 +4,8 @@ ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CP
 
 ## Windows 桌面界面
 
+从 [GitHub Releases](https://github.com/wynleywu/clockcap/releases) 下载 Windows x64 ZIP，解压后运行 `ClockCap.Desktop.exe`。也可以在仓库根目录从源码构建。
+
 ```powershell
 .\desktop\build.ps1
 .\target\desktop\ClockCap.Desktop.exe
@@ -11,7 +13,7 @@ ClockCap 是面向 Windows 的硬件时钟工具。当前提供硬件探针、CP
 
 构建使用 Windows x64 的系统 .NET Framework 编译器及 Rust MSVC 工具链。运行时把 `ClockCap.Desktop.exe` 和 `clockcap.exe` 保持在同一目录。桌面窗口可直接查看 CPU、GPU 和读回状态。CPU 限频与 RTX 3090 写入需用同一 Windows 账户以管理员身份启动桌面程序。
 
-桌面刷新一次调用 `clockcap dashboard --json`。支持 CPU MHz 和百分比输入、GPU 负偏移、恢复以及冲突提示。CPU 恢复会核对临时电源方案的 GUID；GPU 恢复和结束记录会核对界面显示的记录 ID。NVIDIA 自动探测不可用时，可以粘贴已知的 GPU UUID 查找状态或待恢复记录。 [桌面构建与排障](docs/desktop.md) · [设计 token](desktop/DESIGN.md)
+首页提供 80–100% 滑条及启动、关闭与恢复入口。CPU 按参考频率设置上限。显卡按读取到的曲线平台换算降幅，检测到外部曲线冲突或无法确认时会停用显卡写入，CPU 可单独操作。高级设置提供 CPU MHz 上限、显卡负偏移和 UUID 查询。[桌面构建与排障](docs/desktop.md) · [GPU 兼容表](docs/gpu-compatibility.md)
 
 ## 运行
 
@@ -70,7 +72,7 @@ cargo run -- gpu offset apply $gpuUuid -100
 cargo run -- gpu offset restore $gpuUuid
 ```
 
-偏移适用于整卡的图形时钟曲线，实际负载频率由驱动动态调节。首版开放 RTX 3090、Windows x64、驱动 610.88，应用时要求 P0–P15 的现有偏移一致，并在写入前记录原值。恢复只在驱动与设备吻合且当前偏移仍为本次写入值时写回原值。如果外部调校工具已经更改偏移，恢复记录会保留。在同一次调节期间请关闭其他显卡调校工具。
+偏移适用于整卡的图形时钟曲线，实际负载频率由驱动动态调节。首版开放 RTX 3090、Windows x64、驱动 610.88。应用时要求 P0–P15 的现有偏移一致，并在写入前记录原值。写入和写入式恢复均检查外部曲线并重新核对当前偏移。驱动变化或检测到外部调整时，已有恢复记录会保留。在同一次调节期间请使用单一显卡调校工具。
 
 有待恢复记录时，`gpu offset status` 显示保存的原值、请求值、当前可读偏移和恢复状态。如果驱动重载后显卡已进入另一状态，且确认要保留当前硬件设置，可执行以下命令结束对应 UUID 的恢复记录。该命令仅清理记录并保留当前硬件设置，即使 NVML 无法读取设备也可使用。
 
@@ -90,11 +92,12 @@ Rust 库的 `cpu_policy` 和 `gpu_offset` 接口返回结构化的状态、应�
 cargo run -- cpu status --json
 cargo run -- gpu offset status $gpuUuid --json
 cargo run -- probe --json
+cargo run -- dashboard --json
 ```
 
 命令在标准输出返回一个 JSON 对象，`schema_version` 当前为 `1`。CPU 返回活动方案、按频率类别排列的 AC/DC 设置，以及待恢复信息。GPU 返回设备、驱动、按 P0–P15 排列的 MHz 偏移及恢复状态。没有记录时 `recovery` 为 `null`。设备读回失败时错误会写进 JSON；如果仍能显示待恢复记录，命令返回成功，否则退出码为 1。其他运行错误也返回 JSON 和退出码 1。
 
-桌面端可直接使用类型化库接口，状态文案与操作见 [GPU 恢复冲突交互规格](docs/gpu-recovery-ui.md)。
+WPF 通过 CLI 使用仪表盘 JSON。单独的 `gpu offset status` 描述偏移与恢复记录。判断外部曲线时，读取仪表盘的 `gpu_curve` 字段。[GPU 恢复冲突交互规格](docs/gpu-recovery-ui.md)
 
 ## 验证
 

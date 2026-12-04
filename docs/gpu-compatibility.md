@@ -20,4 +20,6 @@
 
 CLI 非零恢复复测将 P0–P15 预设为 −50 MHz，执行 `apply -100` 后全部读回 −100 MHz，执行 `restore` 后全部读回 −50 MHz。测试结束再将全卡恢复到试验前的 0 MHz，确认恢复记录已清理。
 
+同型号和驱动的曲线冲突只读验证中，Afterburner 自定义曲线平台为 1830 MHz，驱动曲线平台为 1980 MHz，ClockCap 同时报告两个值并停用显卡控制。该场景验证了曲线识别和写入门控。各来源的平台值仅代表各自读出的曲线。
+
 [NVIDIA NVML 查询接口](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html) · [NVIDIA NVML 控制接口](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceCommands.html)

@@ -1,4 +1,5 @@
 pub(super) mod cpu;
+pub(super) mod gpu_curve;
 pub(super) mod nvidia;
 pub(super) mod nvml;
 pub(super) mod power;

@@ -56,6 +56,7 @@ fn gpus_from_nvml(nvml: &Nvml) -> Result<Vec<NvidiaGpu>, String> {
             uuid: device.uuid()?,
             driver_version: driver.clone(),
             core_mhz: device.clock_mhz(CLOCK_GRAPHICS)?,
+            max_core_mhz: device.max_clock_mhz(CLOCK_GRAPHICS).unwrap_or(None),
             memory_mhz: device.clock_mhz(CLOCK_MEM)?,
         });
     }
@@ -128,6 +129,7 @@ fn parse_gpus(output: &str) -> Result<Vec<NvidiaGpu>, String> {
                 uuid: (*uuid).into(),
                 driver_version: (*driver).into(),
                 core_mhz: parse_clock(core)?,
+                max_core_mhz: None,
                 memory_mhz: parse_clock(memory)?,
             })
         })
@@ -173,6 +175,7 @@ mod tests {
             uuid: "GPU-a".into(),
             driver_version: "610.88".into(),
             core_mhz: Some(210),
+            max_core_mhz: Some(1980),
             memory_mhz: Some(405),
         }]);
         let selected = select_probe(nvml, Err("smi missing".into())).unwrap();

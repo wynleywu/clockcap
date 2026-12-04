@@ -1,118 +1,379 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="ClockCap" Width="1030" Height="675" MinWidth="820" MinHeight="610"
-        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
-        Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}" UseLayoutRounding="True">
+        Title="ClockCap" Width="780" Height="476" MinWidth="700" MinHeight="476"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI Variable, Segoe UI, Microsoft YaHei UI" FontSize="13.5"
+        Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}" UseLayoutRounding="True"
+        TextOptions.TextRenderingMode="Grayscale" TextOptions.TextFormattingMode="Display">
     <Grid Background="{DynamicResource Canvas}">
-        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Margin="32,24,32,28">
-                <Grid Margin="0,0,0,22">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="ClockCap" FontSize="43" FontWeight="SemiBold"/>
-                        <TextBlock Text="CPU 与 GPU 时钟控制" Foreground="{DynamicResource Muted}" FontSize="16" Margin="1,3,0,0"/>
-                    </StackPanel>
-                    <Button x:Name="RefreshButton" Grid.Column="1" VerticalAlignment="Center" Content="刷新状态"
-                            Style="{DynamicResource Pill}" AutomationProperties.Name="刷新硬件状态"/>
-                </Grid>
-                <Border x:Name="CpuRecoveryPanel" Style="{DynamicResource Card}" Margin="0,0,0,18" Visibility="Collapsed">
-                    <StackPanel>
-                        <TextBlock x:Name="CpuRecoveryTitle" Text="CPU 恢复" Style="{DynamicResource CardTitle}"/>
-                        <TextBlock x:Name="CpuRecoveryDevice" Style="{DynamicResource MutedText}" Margin="0,5,0,14"/>
-                        <UniformGrid Columns="3" Margin="0,0,0,10">
-                            <StackPanel><TextBlock Text="原电源方案" Style="{DynamicResource MutedText}"/><TextBlock x:Name="CpuRecoveryOriginal" FontSize="16" FontWeight="SemiBold"/></StackPanel>
-                            <StackPanel><TextBlock Text="ClockCap 方案" Style="{DynamicResource MutedText}"/><TextBlock x:Name="CpuRecoveryTemporary" FontSize="16" FontWeight="SemiBold"/></StackPanel>
-                            <StackPanel><TextBlock Text="请求上限" Style="{DynamicResource MutedText}"/><TextBlock x:Name="CpuRecoveryRequested" FontSize="20" FontWeight="SemiBold"/></StackPanel>
-                        </UniformGrid>
-                        <TextBlock x:Name="CpuRecoveryReason" Style="{DynamicResource MutedText}"/>
-                        <WrapPanel Margin="0,12,0,0">
-                            <Button x:Name="CpuRestore" Content="恢复电源方案" Style="{DynamicResource Primary}" IsEnabled="False" Margin="0,0,8,0"/>
-                            <Button x:Name="CpuRecoveryRetry" Content="重新检测" Style="{DynamicResource Pill}"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </Border>
-                <Border x:Name="RecoveryPanel" Style="{DynamicResource Card}" Margin="0,0,0,18" Visibility="Collapsed">
-                    <StackPanel>
-                        <TextBlock x:Name="RecoveryTitle" Text="GPU 恢复" Style="{DynamicResource CardTitle}"/>
-                        <TextBlock x:Name="RecoveryDevice" Style="{DynamicResource MutedText}" Margin="0,5,0,14"/>
-                        <UniformGrid Columns="3" Margin="0,0,0,10">
-                            <StackPanel><TextBlock Text="保存的原值" Style="{DynamicResource MutedText}"/><TextBlock x:Name="RecoveryOriginal" FontSize="20" FontWeight="SemiBold"/></StackPanel>
-                            <StackPanel><TextBlock Text="上次应用值" Style="{DynamicResource MutedText}"/><TextBlock x:Name="RecoveryRequested" FontSize="20" FontWeight="SemiBold"/></StackPanel>
-                            <StackPanel><TextBlock Text="当前读回值" Style="{DynamicResource MutedText}"/><TextBlock x:Name="RecoveryCurrent" FontSize="20" FontWeight="SemiBold"/></StackPanel>
-                        </UniformGrid>
-                        <Expander x:Name="RecoveryDetails" Header="查看 P0–P15" Visibility="Collapsed" Margin="0,0,0,9">
-                            <TextBlock x:Name="RecoveryPstates" Style="{DynamicResource MutedText}" Margin="12,4,0,0"/>
-                        </Expander>
-                        <TextBlock x:Name="RecoveryReason" Style="{DynamicResource MutedText}"/>
-                        <WrapPanel Margin="0,12,0,0">
-                            <Button x:Name="GpuRestore" Content="恢复原偏移" Style="{DynamicResource Primary}" IsEnabled="False" Margin="0,0,8,0"/>
-                            <Button x:Name="RecoveryRetry" Content="重新检测" Style="{DynamicResource Pill}"/>
-                            <Button x:Name="GpuDismiss" Content="保留当前并结束恢复" Style="{DynamicResource Pill}" Margin="8,0,0,0"/>
-                        </WrapPanel>
-                    </StackPanel>
-                </Border>
-                <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                    <Border Style="{DynamicResource Card}">
-                        <StackPanel>
-                            <TextBlock Text="CPU" Style="{DynamicResource CardTitle}"/>
-                            <TextBlock x:Name="CpuName" Text="正在读取设备…" Style="{DynamicResource MutedText}" Margin="0,5,0,0" MinHeight="37"/>
-                            <TextBlock x:Name="CpuReading" Text="—" Style="{DynamicResource Metric}" Margin="0,8,0,0"/>
-                            <TextBlock Text="Windows 电源管理读数" Style="{DynamicResource MutedText}"/>
-                            <Border Background="{DynamicResource Canvas}" CornerRadius="10" Padding="12,9" Margin="0,16,0,16">
-                                <TextBlock x:Name="CpuPolicy" Text="正在读取电源方案…" Style="{DynamicResource MutedText}" MinHeight="32"/>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="2"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="46"/>
+        </Grid.RowDefinitions>
+
+        <!-- 顶部 2px 轻加载指示线（隐藏时保留占位，零跳动） -->
+        <ProgressBar x:Name="BusyIndicator" Grid.Row="0" Style="{DynamicResource BusyBar}" Visibility="Hidden"/>
+
+        <!-- 主体单页区 -->
+        <Grid Grid.Row="1" Margin="32,18,32,20">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="66"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- 顶部状态行（无外框，直接落在主画布上） -->
+            <Grid Grid.Row="0" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                    <TextBlock x:Name="HomeTitle" Text="正在读取…" FontSize="30" FontWeight="SemiBold"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="HomeHint" Style="{DynamicResource SecondaryText}" Margin="0,4,0,0"/>
+                </StackPanel>
+                <Button x:Name="HomeAction" Grid.Column="1" Content="启动限速" Style="{DynamicResource PrimaryButton}"
+                        VerticalAlignment="Center" MinWidth="112" IsEnabled="False"/>
+            </Grid>
+
+            <!-- 等高双栏视图槽位：简易视图（含原位恢复态） -->
+            <Grid x:Name="QuickView" Grid.Row="1" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- 左卡：处理器（正常态 / 原位恢复态） -->
+                <Border x:Name="CpuCard" Grid.Column="0" Style="{DynamicResource DeviceCard}">
+                    <Grid>
+                        <!-- CPU 正常态 -->
+                        <Grid x:Name="CpuNormalView">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="18"/>
+                                <RowDefinition Height="42"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="74"/>
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="处理器" Style="{DynamicResource CardTitle}"/>
+                                    <TextBlock x:Name="HomeCpuName" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="HomeCpuCheck" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
+                                          IsChecked="True" VerticalAlignment="Top" AutomationProperties.Name="启用处理器限速"/>
+                            </Grid>
+
+                            <Grid Grid.Row="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="HomeCpuPercentText" Text="90%" Style="{DynamicResource BigMetric}" VerticalAlignment="Bottom"/>
+                                <TextBlock x:Name="HomeCpuHint" Grid.Column="1" Style="{DynamicResource SecondaryText}"
+                                           HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="8,0,0,5" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+
+                            <Grid x:Name="CpuControlSlot" Grid.Row="4">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="34"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <Slider x:Name="HomeCpuPercent" Style="{DynamicResource LimitSlider}" Minimum="80" Maximum="100" Value="90"
+                                        VerticalAlignment="Center" AutomationProperties.Name="处理器性能上限百分比"/>
+                                <TextBlock x:Name="HomeCpuState" Grid.Row="1" Style="{DynamicResource MutedText}"
+                                           VerticalAlignment="Bottom" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                        </Grid>
+
+                        <!-- CPU 原位恢复态 -->
+                        <Grid x:Name="CpuRecoveryView" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.Row="0">
+                                <TextBlock x:Name="CpuRecoveryTitle" Text="处理器 · 待恢复" Style="{DynamicResource CardTitle}"/>
+                                <Button x:Name="CpuRecoveryDeviceButton" Style="{DynamicResource TextLinkButton}"
+                                        HorizontalAlignment="Left" Padding="0,2" Margin="0,2,0,0" ToolTip="点击复制活动方案 GUID">
+                                    <TextBlock x:Name="CpuRecoveryDevice" Style="{DynamicResource SecondaryText}"/>
+                                </Button>
+                            </StackPanel>
+
+                            <Border Grid.Row="1" BorderBrush="{DynamicResource Separator}" BorderThickness="0,1" Margin="0,12" Padding="0,12" VerticalAlignment="Center">
+                                <UniformGrid Columns="3">
+                                    <StackPanel Margin="0,0,6,0">
+                                        <TextBlock Text="原方案" Style="{DynamicResource RecLabel}"/>
+                                        <TextBlock x:Name="CpuRecoveryOriginal" Style="{DynamicResource RecValue}"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="3,0">
+                                        <TextBlock Text="临时方案" Style="{DynamicResource RecLabel}"/>
+                                        <TextBlock x:Name="CpuRecoveryTemporary" Style="{DynamicResource RecValue}"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="6,0,0,0">
+                                        <TextBlock Text="请求上限" Style="{DynamicResource RecLabel}"/>
+                                        <TextBlock x:Name="CpuRecoveryRequested" Style="{DynamicResource RecValue}"/>
+                                    </StackPanel>
+                                </UniformGrid>
                             </Border>
-                            <TextBlock Text="设置 CPU 频率上限" FontWeight="SemiBold" Margin="0,0,0,7"/>
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <ComboBox x:Name="CpuMode" AutomationProperties.Name="CPU 上限单位" SelectedIndex="0">
-                                    <ComboBoxItem Content="MHz"/><ComboBoxItem Content="百分比"/>
+
+                            <StackPanel Grid.Row="2">
+                                <TextBlock x:Name="CpuRecoveryReason" Style="{DynamicResource SecondaryText}" Margin="0,0,0,10"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="CpuRestore" Content="恢复电源方案" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False" Margin="0,0,8,0"/>
+                                    <Button x:Name="CpuRecoveryRetry" Content="重新检测" Style="{DynamicResource SmallPillButton}"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- 右卡：显卡（正常态 / 原位恢复态） -->
+                <Border x:Name="GpuCard" Grid.Column="2" Style="{DynamicResource DeviceCard}">
+                    <Grid>
+                        <!-- GPU 正常态 -->
+                        <Grid x:Name="GpuNormalView">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="18"/>
+                                <RowDefinition Height="42"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="74"/>
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock Text="显卡" Style="{DynamicResource CardTitle}"/>
+                                    <TextBlock x:Name="HomeGpuName" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox x:Name="HomeGpuCheck" Grid.Column="1" Style="{DynamicResource ToggleSwitch}"
+                                          VerticalAlignment="Top" AutomationProperties.Name="启用显卡按比例降频"/>
+                            </Grid>
+
+                            <Grid Grid.Row="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="HomeGpuPercentText" Text="不限制" Style="{DynamicResource BigMetric}" VerticalAlignment="Bottom"/>
+                                <TextBlock x:Name="HomeGpuHint" Grid.Column="1" Style="{DynamicResource SecondaryText}"
+                                           HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="8,0,0,5" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+
+                            <Grid Grid.Row="4">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="34"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <DockPanel x:Name="GpuControlSlot" Visibility="Hidden">
+                                    <TextBox x:Name="HomeGpuBase" DockPanel.Dock="Right" Width="78" Margin="8,0,0,0"
+                                             MaxLength="4" VerticalAlignment="Center" Visibility="Collapsed"
+                                             ToolTip="手动输入参考频率（MHz）" AutomationProperties.Name="显卡参考频率 MHz"/>
+                                    <Slider x:Name="HomeGpuPercent" Style="{DynamicResource LimitSlider}" Minimum="80" Maximum="100" Value="95"
+                                            VerticalAlignment="Center" AutomationProperties.Name="显卡频率保留比例"/>
+                                </DockPanel>
+                                <TextBlock x:Name="HomeGpuState" Grid.Row="1" Style="{DynamicResource MutedText}"
+                                           VerticalAlignment="Bottom" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                        </Grid>
+
+                        <!-- GPU 原位恢复态 -->
+                        <Grid x:Name="GpuRecoveryView" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <StackPanel Grid.Row="0">
+                                <TextBlock x:Name="RecoveryTitle" Text="显卡 · 待恢复" Style="{DynamicResource CardTitle}"/>
+                                <Button x:Name="RecoveryDeviceButton" Style="{DynamicResource TextLinkButton}"
+                                        HorizontalAlignment="Left" Padding="0,2" Margin="0,2,0,0" ToolTip="点击复制完整 GPU UUID">
+                                    <TextBlock x:Name="RecoveryDevice" Style="{DynamicResource SecondaryText}"/>
+                                </Button>
+                            </StackPanel>
+
+                            <Border Grid.Row="1" BorderBrush="{DynamicResource Separator}" BorderThickness="0,1" Margin="0,12" Padding="0,12" VerticalAlignment="Center">
+                                <UniformGrid Columns="3">
+                                    <StackPanel Margin="0,0,6,0">
+                                        <TextBlock Text="保存原值" Style="{DynamicResource RecLabel}"/>
+                                        <TextBlock x:Name="RecoveryOriginal" Style="{DynamicResource RecValue}"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="3,0">
+                                        <TextBlock Text="上次应用" Style="{DynamicResource RecLabel}"/>
+                                        <TextBlock x:Name="RecoveryRequested" Style="{DynamicResource RecValue}"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="6,0,0,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="当前读回" Style="{DynamicResource RecLabel}"/>
+                                            <Button x:Name="RecoveryPstatesButton" Content="P0–P15" Style="{DynamicResource AccentLinkButton}"
+                                                    FontSize="11" Padding="4,0" Margin="4,-1,0,0" Visibility="Collapsed"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="RecoveryCurrent" Style="{DynamicResource RecValue}"/>
+                                    </StackPanel>
+                                </UniformGrid>
+                            </Border>
+
+                            <StackPanel Grid.Row="2">
+                                <TextBlock x:Name="RecoveryReason" Style="{DynamicResource SecondaryText}" Margin="0,0,0,10"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="GpuRestore" Content="恢复原偏移" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False" Margin="0,0,8,0"/>
+                                    <Button x:Name="RecoveryRetry" Content="重新检测" Style="{DynamicResource SmallPillButton}" Margin="0,0,8,0"/>
+                                    <Button x:Name="GpuDismiss" Content="保留当前并结束" Style="{DynamicResource SmallPillButton}"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- 等高双栏视图槽位：高级设置视图（同样 266px 卡高，动态字段同行/原位替换零跳动） -->
+            <Grid x:Name="AdvancedView" Grid.Row="1" VerticalAlignment="Center" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- 左卡：处理器精确上限 -->
+                <Border Grid.Column="0" Style="{DynamicResource DeviceCard}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="74"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0">
+                            <TextBlock Text="处理器上限" Style="{DynamicResource CardTitle}"/>
+                            <TextBlock x:Name="CpuReading" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,3,0,0"/>
+                        </StackPanel>
+
+                        <TextBlock x:Name="CpuPolicy" Grid.Row="1" Text="正在读取电源方案…" Style="{DynamicResource MonoSub}"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" MaxHeight="66" TextTrimming="CharacterEllipsis"/>
+
+                        <Grid Grid.Row="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="34"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <!-- 单位与数值同行并排，切百分比时同行展开参考频率，高度恒定 -->
+                            <Grid Grid.Row="0" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="82"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="CpuMode" SelectedIndex="0" AutomationProperties.Name="CPU 上限单位">
+                                    <ComboBoxItem Content="MHz"/>
+                                    <ComboBoxItem Content="百分比"/>
                                 </ComboBox>
-                                <TextBox x:Name="CpuTarget" Grid.Column="2" Text="2500" MaxLength="5" AutomationProperties.Name="CPU 上限数值"/>
+                                <TextBox x:Name="CpuTarget" Grid.Column="2" Text="2500" MaxLength="5" HorizontalContentAlignment="Right"
+                                         AutomationProperties.Name="CPU 上限数值"/>
+                                <StackPanel x:Name="BaseRow" Grid.Column="3" Orientation="Horizontal" Visibility="Collapsed" Margin="6,0,0,0">
+                                    <TextBlock Text="参考" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <TextBox x:Name="CpuBase" Width="68" MaxLength="5" HorizontalContentAlignment="Right"
+                                             AutomationProperties.Name="CPU 参考频率 MHz"/>
+                                </StackPanel>
                             </Grid>
-                            <Grid x:Name="BaseRow" Visibility="Collapsed" Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <Label x:Name="BaseLabel" Content="参考频率 MHz" Target="{Binding ElementName=CpuBase}" VerticalAlignment="Center" Padding="0"/>
-                                <TextBox x:Name="CpuBase" Grid.Column="2" MaxLength="5" AutomationProperties.LabeledBy="{Binding ElementName=BaseLabel}"/>
+                            <Grid Grid.Row="1" VerticalAlignment="Bottom">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="CpuPreview" Text="直接设置 2500 MHz" Style="{DynamicResource MutedText}"
+                                           VerticalAlignment="Center" Margin="0,0,10,0" TextTrimming="CharacterEllipsis"/>
+                                <Button x:Name="CpuApply" Grid.Column="1" Content="应用上限" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False"/>
                             </Grid>
-                            <TextBlock x:Name="CpuPreview" Text="直接设置 2500 MHz" MinHeight="18" Style="{DynamicResource MutedText}" Margin="0,6,0,0"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                <Button x:Name="CpuApply" Content="应用上限" Style="{DynamicResource Primary}" IsEnabled="False"/>
-                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- 右卡：显卡整卡负偏移 -->
+                <Border Grid.Column="2" Style="{DynamicResource DeviceCard}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="74"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0">
+                            <TextBlock Text="显卡负偏移" Style="{DynamicResource CardTitle}"/>
+                            <TextBlock x:Name="GpuReading" Text="正在读取…" Style="{DynamicResource SecondaryText}" Margin="0,3,0,0"/>
                         </StackPanel>
-                    </Border>
-                    <Border Grid.Column="2" Style="{DynamicResource Card}">
-                        <StackPanel>
-                            <TextBlock Text="GPU" Style="{DynamicResource CardTitle}"/>
-                            <ComboBox x:Name="GpuPicker" DisplayMemberPath="Label" AutomationProperties.Name="选择 GPU" Margin="0,6,0,0"/>
-                            <Grid x:Name="GpuLookupRow" Visibility="Collapsed" Margin="0,8,0,0">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBox x:Name="GpuUuid" MaxLength="40" ToolTip="粘贴 ClockCap 记录中的 GPU UUID"
-                                         AutomationProperties.Name="手动查询的 GPU UUID"/>
-                                <Button x:Name="GpuLookup" Grid.Column="1" Content="查询 UUID" Margin="8,0,0,0"
-                                        Style="{DynamicResource Pill}" IsEnabled="False"/>
+
+                        <!-- 原位槽位：正常显示下拉选卡；探测失败/为空时原地切换为 UUID 查询 -->
+                        <StackPanel Grid.Row="1" VerticalAlignment="Center">
+                            <Grid Height="32">
+                                <ComboBox x:Name="GpuPicker" DisplayMemberPath="Label" AutomationProperties.Name="选择 GPU"/>
+                                <Grid x:Name="GpuLookupRow" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="GpuUuid" MaxLength="40" ToolTip="粘贴 ClockCap 记录中的 GPU UUID"
+                                             AutomationProperties.Name="手动查询的 GPU UUID"/>
+                                    <Button x:Name="GpuLookup" Grid.Column="1" Content="查询" Style="{DynamicResource SmallPillButton}"
+                                            Margin="8,0,0,0" IsEnabled="False"/>
+                                </Grid>
                             </Grid>
-                            <TextBlock x:Name="GpuReading" Text="—" Style="{DynamicResource Metric}" Margin="0,8,0,0"/>
-                            <TextBlock Text="显卡核心频率读数" Style="{DynamicResource MutedText}"/>
-                            <Border Background="{DynamicResource Canvas}" CornerRadius="10" Padding="12,9" Margin="0,16,0,16">
-                                <TextBlock x:Name="GpuPolicy" Text="正在读取图形时钟偏移…" Style="{DynamicResource MutedText}" MinHeight="32"/>
-                            </Border>
-                            <Label x:Name="GpuOffsetLabel" Content="整卡图形时钟偏移 · MHz" Target="{Binding ElementName=GpuTarget}"
-                                   FontWeight="SemiBold" Padding="0" Margin="0,0,0,7"/>
-                            <TextBox x:Name="GpuTarget" Text="-100" MaxLength="6" AutomationProperties.LabeledBy="{Binding ElementName=GpuOffsetLabel}"/>
-                            <TextBlock x:Name="GpuPreview" Text="实际核心频率随负载变化" MinHeight="18" Style="{DynamicResource MutedText}" Margin="0,6,0,0"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                <Button x:Name="GpuApply" Content="应用负偏移" Style="{DynamicResource Primary}" IsEnabled="False"/>
-                            </StackPanel>
+                            <TextBlock x:Name="GpuPolicy" Text="正在读取图形时钟偏移…" Style="{DynamicResource MonoSub}"
+                                       Margin="0,10,0,0" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
-                    </Border>
-                </Grid>
-            </StackPanel>
-        </ScrollViewer>
-        <Border Grid.Row="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Hairline}" BorderThickness="0,1,0,0" Padding="32,11">
-            <TextBlock x:Name="StatusLine" Text="正在读取硬件状态…" Style="{DynamicResource MutedText}"
-                       AutomationProperties.LiveSetting="Polite" MinHeight="18"/>
+
+                        <Grid Grid.Row="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="34"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="时钟偏移" Style="{DynamicResource SecondaryText}" VerticalAlignment="Center"/>
+                                <TextBox x:Name="GpuTarget" Grid.Column="1" Width="88" Text="-100" MaxLength="6"
+                                         HorizontalContentAlignment="Right" AutomationProperties.Name="整卡图形时钟偏移 MHz"/>
+                                <TextBlock Grid.Column="2" Text="MHz" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                            </Grid>
+                            <Grid Grid.Row="1" VerticalAlignment="Bottom">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="GpuPreview" Text="实际核心频率随负载变化" Style="{DynamicResource MutedText}"
+                                           VerticalAlignment="Center" Margin="0,0,10,0" TextTrimming="CharacterEllipsis"/>
+                                <Button x:Name="GpuApply" Grid.Column="1" Content="应用偏移" Style="{DynamicResource SmallPrimaryButton}" IsEnabled="False"/>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- 固定极简底栏 -->
+        <Border Grid.Row="2" BorderBrush="{DynamicResource Separator}" BorderThickness="0,1,0,0" Padding="32,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="AdvancedButton" Grid.Column="0" Content="高级设置" Style="{DynamicResource TextLinkButton}" VerticalAlignment="Center"/>
+                <TextBlock x:Name="StatusLine" Grid.Column="1" Text="正在读取硬件状态…" Style="{DynamicResource MutedText}"
+                           HorizontalAlignment="Right" VerticalAlignment="Center" Margin="16,0,16,0"
+                           TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="RefreshButton" Grid.Column="2" Content="刷新" Style="{DynamicResource AccentLinkButton}" VerticalAlignment="Center"/>
+            </Grid>
         </Border>
     </Grid>
 </Window>
