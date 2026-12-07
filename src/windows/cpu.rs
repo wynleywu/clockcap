@@ -144,13 +144,18 @@ fn hottest_core(data: &[u8]) -> Option<i32> {
 }
 
 fn max_turbo_mhz(base_mhz: u32) -> Option<u32> {
-    if __cpuid(0).eax >= 0x16 {
+    let vendor = __cpuid(0);
+    if vendor.eax >= 0x16 {
         let max_mhz = __cpuid(0x16).ebx & 0xFFFF;
         if let Some(valid) = valid_turbo_mhz(max_mhz, base_mhz) {
             return Some(valid);
         }
     }
-    smbios_max_speed_mhz(base_mhz)
+    const AUTHENTIC_AMD: (u32, u32, u32) = (0x6874_7541, 0x6974_6e65, 0x444d_4163);
+    if (vendor.ebx, vendor.edx, vendor.ecx) == AUTHENTIC_AMD {
+        return smbios_max_speed_mhz(base_mhz);
+    }
+    None
 }
 
 fn smbios_max_speed_mhz(base_mhz: u32) -> Option<u32> {
@@ -190,6 +195,8 @@ fn parse_smbios_max_speed_mhz(raw: &[u8], base_mhz: u32) -> Option<u32> {
             if populated {
                 let speed = u16::from_le_bytes([table[offset + 0x14], table[offset + 0x15]]) as u32;
                 if speed != u16::MAX as u32
+                    && speed <= 7_000
+                    && speed <= base_mhz.saturating_mul(2)
                     && let Some(valid) = valid_turbo_mhz(speed, base_mhz)
                 {
                     best = Some(best.map_or(valid, |prev| prev.max(valid)));
@@ -308,5 +315,7 @@ mod tests {
         assert_eq!(parse_smbios_max_speed_mhz(&raw, 3700), Some(5300));
         assert_eq!(parse_smbios_max_speed_mhz(&raw, 5400), None);
         assert_eq!(parse_smbios_max_speed_mhz(&raw[..4], 3700), None);
+        // Rejects unrealistic BIOS socket placeholder speeds such as 8300 MHz.
+        assert_eq!(parse_smbios_max_speed_mhz(&raw, 2000), None);
     }
 }
