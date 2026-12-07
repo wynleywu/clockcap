@@ -2,10 +2,26 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::transmute;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
 use super::nvml::Library;
+
+const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as isize;
+const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegGetValueW(
+        hkey: isize,
+        sub_key: *const u16,
+        value: *const u16,
+        flags: u32,
+        pdw_type: *mut u32,
+        pv_data: *mut c_void,
+        pcb_data: *mut u32,
+    ) -> i32;
+}
 
 const ADLX_OK: i32 = 0;
 const ADLX_ALREADY_ENABLED: i32 = 1;
@@ -313,13 +329,56 @@ fn read_cstr(ptr: *const c_char) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+fn sanitize_label(text: &str) -> Option<String> {
+    let cleaned: String = text
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn read_registry_driver_version(driver_path: &str) -> Option<String> {
+    let subkey = driver_path
+        .strip_prefix(r"HKEY_LOCAL_MACHINE\")
+        .or_else(|| driver_path.strip_prefix(r"HKLM\"))
+        .or_else(|| driver_path.starts_with(r"SYSTEM\").then_some(driver_path))
+        .unwrap_or(driver_path);
+    let subkey_wide: Vec<u16> = subkey.encode_utf16().chain([0]).collect();
+    let value_wide: Vec<u16> = "DriverVersion".encode_utf16().chain([0]).collect();
+    let mut buf = [0u16; 128];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: subkey_wide and value_wide are NUL-terminated UTF-16; buf has capacity `bytes`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey_wide.as_ptr(),
+            value_wide.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != 0 || bytes < 2 {
+        return None;
+    }
+    let units = ((bytes as usize) / 2).min(buf.len());
+    let len = buf[..units].iter().position(|&u| u == 0).unwrap_or(units);
+    sanitize_label(&String::from_utf16_lossy(&buf[..len]))
+}
+
 fn read_driver_label(gpu: *mut IAdlxGpu) -> String {
-    let mut raw = std::ptr::null();
+    let mut raw = null();
     // SAFETY: gpu is a live IADLXGPU instance.
     let status = unsafe { ((*(*gpu).vtbl).driver_path)(gpu, &mut raw) };
     if status == ADLX_OK
-        && let Some(path) = read_cstr(raw)
+        && let Some(path) = read_cstr(raw).and_then(|value| sanitize_label(&value))
     {
+        if let Some(version) = read_registry_driver_version(&path) {
+            return version;
+        }
         return path;
     }
     "ADLX".into()
@@ -381,13 +440,35 @@ fn perf_services(sys: *mut IAdlxSystem) -> Option<Owned<IAdlxPerformanceMonitori
 }
 
 pub(crate) fn probe() -> Result<Vec<AmdGpu>, String> {
-    let sys = system()?;
-    let list = gpu_list(sys)?;
+    probe_with_selected(None).0
+}
+
+pub(crate) type AmdProbeResult = (
+    Result<Vec<AmdGpu>, String>,
+    Option<Result<crate::gpu_amd::AmdObservation, String>>,
+);
+
+pub(crate) fn probe_with_selected(selected_id: Option<&str>) -> AmdProbeResult {
+    let sys = match system() {
+        Ok(sys) => sys,
+        Err(err) => {
+            let obs = selected_id.map(|_| Err(err.clone()));
+            return (Err(err), obs);
+        }
+    };
+    let list = match gpu_list(sys) {
+        Ok(list) => list,
+        Err(err) => {
+            let obs = selected_id.map(|_| Err(err.clone()));
+            return (Err(err), obs);
+        }
+    };
     let perf = perf_services(sys);
-    let tuning = tuning_services(sys).ok();
+    let tuning = tuning_services(sys);
     // SAFETY: list is a live IADLXGPUList.
     let count = unsafe { ((*(*list.0).vtbl).size)(list.0) };
     let mut result = Vec::new();
+    let mut selected_obs: Option<Result<crate::gpu_amd::AmdObservation, String>> = None;
     for index in 0..count {
         let mut raw_gpu = null_mut();
         let status = unsafe { ((*(*list.0).vtbl).at_gpu_list)(list.0, index, &mut raw_gpu) };
@@ -399,9 +480,12 @@ pub(crate) fn probe() -> Result<Vec<AmdGpu>, String> {
         if unsafe { ((*(*gpu.0).vtbl).unique_id)(gpu.0, &mut unique_id) } != ADLX_OK {
             continue;
         }
-        let mut raw_name = std::ptr::null();
+        let id = format_amd_id(unique_id);
+        let mut raw_name = null();
         let name = if unsafe { ((*(*gpu.0).vtbl).name)(gpu.0, &mut raw_name) } == ADLX_OK {
-            read_cstr(raw_name).unwrap_or_else(|| "AMD Radeon GPU".into())
+            read_cstr(raw_name)
+                .and_then(|value| sanitize_label(&value))
+                .unwrap_or_else(|| "AMD Radeon GPU".into())
         } else {
             "AMD Radeon GPU".into()
         };
@@ -410,17 +494,29 @@ pub(crate) fn probe() -> Result<Vec<AmdGpu>, String> {
             .as_ref()
             .and_then(|svc| read_metrics(svc.0, gpu.0))
             .unwrap_or((None, None, None));
-        let max_core_mhz = tuning
+        let snap = match &tuning {
+            Ok(svc) => read_clock_snapshot(svc.0, gpu.0),
+            Err(err) => Err(err.clone()),
+        };
+        let max_core_mhz = snap
             .as_ref()
-            .and_then(|svc| query_manual_gfx2(svc.0, gpu.0).ok())
-            .and_then(|gfx2| {
-                let mut value = 0i32;
-                let ok = unsafe { ((*(*gfx2.0).vtbl).get_gpu_max_frequency)(gfx2.0, &mut value) }
-                    == ADLX_OK;
-                (ok && value > 0).then_some(value as u32)
-            });
+            .ok()
+            .and_then(|s| (s.current_max_mhz > 0).then_some(s.current_max_mhz as u32));
+        if selected_id.is_some_and(|want| want.eq_ignore_ascii_case(&id))
+            || (selected_id.is_none() && selected_obs.is_none())
+        {
+            let can_write_clock = snap
+                .as_ref()
+                .is_ok_and(|s| s.min_limit_mhz > 0 && s.max_limit_mhz > s.min_limit_mhz);
+            selected_obs = Some(Ok(crate::gpu_amd::AmdObservation {
+                model: name.clone(),
+                driver: driver_version.clone(),
+                can_write_clock,
+                clock: snap,
+            }));
+        }
         result.push(AmdGpu {
-            id: format_amd_id(unique_id),
+            id,
             name,
             driver_version,
             core_mhz,
@@ -429,7 +525,41 @@ pub(crate) fn probe() -> Result<Vec<AmdGpu>, String> {
             temperature_celsius,
         });
     }
-    Ok(result)
+    if let Some(want) = selected_id
+        && selected_obs.is_none()
+    {
+        selected_obs = Some(Err(format!("AMD GPU {want} was not found via ADLX")));
+    }
+    (Ok(result), selected_obs)
+}
+
+fn read_clock_snapshot(
+    tuning: *mut IAdlxGpuTuningServices,
+    gpu: *mut IAdlxGpu,
+) -> Result<AmdClockSnapshot, String> {
+    let mut at_factory = 0u8;
+    let status = unsafe { ((*(*tuning).vtbl).is_at_factory)(tuning, gpu, &mut at_factory) };
+    if status != ADLX_OK {
+        return Err(format!("ADLX IsAtFactory failed ({status})"));
+    }
+    let gfx2 = query_manual_gfx2(tuning, gpu)?;
+    let mut range = AdlxIntRange::default();
+    let status = unsafe { ((*(*gfx2.0).vtbl).get_gpu_max_frequency_range)(gfx2.0, &mut range) };
+    if status != ADLX_OK || range.min_value <= 0 || range.max_value < range.min_value {
+        return Err(format!("ADLX GetGPUMaxFrequencyRange failed ({status})"));
+    }
+    let mut current = 0i32;
+    let status = unsafe { ((*(*gfx2.0).vtbl).get_gpu_max_frequency)(gfx2.0, &mut current) };
+    if status != ADLX_OK || current <= 0 {
+        return Err(format!("ADLX GetGPUMaxFrequency failed ({status})"));
+    }
+    Ok(AmdClockSnapshot {
+        current_max_mhz: current,
+        min_limit_mhz: range.min_value,
+        max_limit_mhz: range.max_value,
+        step_mhz: range.step.max(1),
+        is_at_factory: at_factory != 0,
+    })
 }
 
 fn read_metrics(
@@ -507,31 +637,7 @@ impl AdlxDevice {
     }
 
     pub(crate) fn snapshot(&self) -> Result<AmdClockSnapshot, String> {
-        let mut at_factory = 0u8;
-        let status = unsafe {
-            ((*(*self.tuning.0).vtbl).is_at_factory)(self.tuning.0, self.gpu.0, &mut at_factory)
-        };
-        if status != ADLX_OK {
-            return Err(format!("ADLX IsAtFactory failed ({status})"));
-        }
-        let gfx2 = query_manual_gfx2(self.tuning.0, self.gpu.0)?;
-        let mut range = AdlxIntRange::default();
-        let status = unsafe { ((*(*gfx2.0).vtbl).get_gpu_max_frequency_range)(gfx2.0, &mut range) };
-        if status != ADLX_OK || range.min_value <= 0 || range.max_value < range.min_value {
-            return Err(format!("ADLX GetGPUMaxFrequencyRange failed ({status})"));
-        }
-        let mut current = 0i32;
-        let status = unsafe { ((*(*gfx2.0).vtbl).get_gpu_max_frequency)(gfx2.0, &mut current) };
-        if status != ADLX_OK || current <= 0 {
-            return Err(format!("ADLX GetGPUMaxFrequency failed ({status})"));
-        }
-        Ok(AmdClockSnapshot {
-            current_max_mhz: current,
-            min_limit_mhz: range.min_value,
-            max_limit_mhz: range.max_value,
-            step_mhz: range.step.max(1),
-            is_at_factory: at_factory != 0,
-        })
+        read_clock_snapshot(self.tuning.0, self.gpu.0)
     }
 
     pub(crate) fn set_max_clock(&mut self, mhz: i32) -> Result<(), String> {

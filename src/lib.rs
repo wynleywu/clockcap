@@ -76,11 +76,13 @@ pub struct DashboardReport {
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub fn dashboard(requested_gpu: Option<&str>) -> DashboardReport {
     let session = windows::nvidia::probe_session();
+    let requested_amd = requested_gpu.filter(|id| gpu_amd::looks_like_amd_id(id));
+    let (amd_gpus, amd_obs) = windows::adlx::probe_with_selected(requested_amd);
     let probe = ProbeReport {
         cpu: windows::cpu::probe(),
         windows_display_adapters: windows::display_adapter_names(),
         nvidia_gpus: session.1,
-        amd_gpus: windows::adlx::probe(),
+        amd_gpus,
     };
     let cpu = cpu_policy::status();
     let gpu_uuid = requested_gpu
@@ -89,7 +91,10 @@ pub fn dashboard(requested_gpu: Option<&str>) -> DashboardReport {
         .or_else(|| first_amd_id(&probe));
     let is_amd = gpu_uuid.as_deref().is_some_and(gpu_amd::looks_like_amd_id);
     let (gpu, gpu_curve, amd_gpu) = if is_amd {
-        let amd = gpu_uuid.as_deref().map(gpu_amd::status);
+        let amd = gpu_uuid.as_deref().map(|id| match amd_obs {
+            Some(obs) => gpu_amd::status_from_observation(id, obs),
+            None => gpu_amd::status(id),
+        });
         (None, None, amd)
     } else {
         let gpu = gpu_uuid.as_deref().map(|uuid| match &session.0 {

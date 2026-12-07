@@ -328,7 +328,14 @@ namespace ClockCapDesktop
                 return null;
             }
             if (!Bridge.Flag(section, "ok"))
-                error = Bridge.Text(section, "error") ?? "ClockCap 命令失败。";
+            {
+                var obs = Bridge.Object(section, "observation");
+                error = Bridge.Text(section, "error")
+                    ?? Bridge.Text(section, "observation_error")
+                    ?? Bridge.Text(obs, "clock_error")
+                    ?? Bridge.Text(obs, "offset_error")
+                    ?? "ClockCap 命令失败。";
+            }
             return section;
         }
     }
@@ -481,7 +488,7 @@ namespace ClockCapDesktop
                 Ui<TextBox>(field).TextChanged += (sender, args) => Controls();
             Ui<Button>("GpuLookup").Click += async (sender, args) => {
                 string requested = Ui<TextBox>("GpuUuid").Text.Trim();
-                if (Bridge.IsUuid(requested)) await Refresh(true, requested);
+                if (Bridge.IsGpuId(requested)) await Refresh(true, requested);
             };
             Ui<Button>("CpuApply").Click += async (sender, args) => await ApplyCpu();
             Ui<Button>("CpuRestore").Click += async (sender, args) => await RestoreCpu();
@@ -732,10 +739,19 @@ namespace ClockCapDesktop
                 picker.SelectedItem = ((IEnumerable<GpuChoice>)picker.ItemsSource).FirstOrDefault(choice => choice.Uuid == current.GpuUuid);
                 if (homeGpuBaseUuid != current.GpuUuid)
                 {
+                    bool wasAmd = Bridge.IsAmdId(homeGpuBaseUuid);
                     homeGpuBaseUuid = current.GpuUuid;
                     Ui<TextBox>("HomeGpuBase").Clear();
                     Ui<CheckBox>("HomeGpuCheck").IsChecked = false;
+                    if (wasAmd != IsAmd)
+                    {
+                        int? amdCurrent = Bridge.Number(AmdClock, "current_max_mhz");
+                        Ui<TextBox>("GpuTarget").Text = IsAmd
+                            ? (amdCurrent.HasValue ? Bridge.Number(amdCurrent.Value) : "")
+                            : "-100";
+                    }
                 }
+                Text("GpuTargetLabel", IsAmd ? "最大频率上限" : "时钟偏移");
                 if (!GpuCurveSafe) Ui<CheckBox>("HomeGpuCheck").IsChecked = false;
 
                 var cpu = Bridge.Object(current.Probe, "cpu");
@@ -1019,8 +1035,12 @@ namespace ClockCapDesktop
         private bool AmdClockInRange(int clock)
         {
             Data range = AmdClock;
-            return range != null && clock > 0 && clock >= Bridge.Number(range, "minimum_mhz")
-                && clock <= Bridge.Number(range, "maximum_mhz");
+            if (range == null || clock <= 0) return false;
+            int? min = Bridge.Number(range, "minimum_mhz");
+            int? max = Bridge.Number(range, "maximum_mhz");
+            if (!min.HasValue || !max.HasValue || clock < min.Value || clock > max.Value) return false;
+            int step = Bridge.Number(range, "step_mhz") ?? 1;
+            return step <= 1 || (clock - min.Value) % step == 0;
         }
 
         private bool OffsetInRange(int offset)
@@ -1047,10 +1067,11 @@ namespace ClockCapDesktop
             bool uniform = IsAmd ? AmdClock != null : UniformReadable;
             bool gpuInput = GpuRequest(out target);
             Text("GpuPreview", !verified ? "当前显卡或驱动不支持频率控制" :
+                Pending != null ? "存在待恢复记录，请先在下方处理" :
+                !uniform ? (IsAmd ? "无法读取当前频率上限" : "P-state 偏移不一致或不可读") :
                 !GpuCurveSafe ? GpuCurveIssue :
                 !administrator ? "需管理员权限写入" :
-                !uniform ? (IsAmd ? "无法读取当前频率上限" : "P-state 偏移不一致或不可读") :
-                !gpuInput ? (IsAmd ? "输入驱动范围内的正整数 MHz" : "输入驱动范围内的负整数") :
+                !gpuInput ? (IsAmd ? "输入驱动范围与步进内的正整数 MHz" : "输入驱动范围内的负整数") :
                 (IsAmd ? "设置最大核心频率硬上限" : "实际频率随负载变化"));
             Enabled("RefreshButton", !busy);
             Enabled("GpuPicker", !busy && homeGpuUuid == null);
@@ -1125,7 +1146,7 @@ namespace ClockCapDesktop
             }
         }
         private bool HomeGpuPending { get { return Pending != null || homeGpuUuid != null; } }
-        private bool HomePending { get { return CpuPending || (HomeGpuPending && (GpuCurveSafe || ReadyToRestore)); } }
+        private bool HomePending { get { return CpuPending || (HomeGpuPending && (IsAmd || GpuCurveSafe || ReadyToRestore)); } }
         private bool HomeCpuSelected { get { return Ui<CheckBox>("HomeCpuCheck").IsChecked == true; } }
         private bool HomeGpuSelected { get { return !HomeGpuPending && GpuCurveSafe
             && Ui<CheckBox>("HomeGpuCheck").IsChecked == true && Percent("HomeGpuPercent") < 100; } }
@@ -1165,8 +1186,9 @@ namespace ClockCapDesktop
                 int? reference = GpuReference;
                 if (!reference.HasValue || reference.Value <= 0) return 0;
                 int raw = reference.Value * percent / 100;
+                int min = Bridge.Number(AmdClock, "minimum_mhz") ?? 0;
                 int step = Bridge.Number(AmdClock, "step_mhz") ?? 1;
-                if (step > 1) raw = (raw / step) * step;
+                if (step > 1 && raw >= min) raw = min + ((raw - min) / step) * step;
                 return raw;
             }
         }
@@ -1459,10 +1481,14 @@ namespace ClockCapDesktop
             if (Bridge.IsAmdId(uuid))
             {
                 return new Operation("gpu amd apply " + uuid + " " + Bridge.Number(target),
-                    report => report.AmdGpuError == null && report.GpuUuid == uuid
-                        && Bridge.Number(Bridge.Object(Bridge.Object(report.AmdGpu, "observation"), "clock"), "current_max_mhz") == target
-                        && Bridge.Number(Bridge.Object(report.AmdGpu, "recovery"), "requested_mhz") == target
-                        ? "已确认显卡上限 " + MHz(target) : null);
+                    report => {
+                        if (report.AmdGpuError != null || report.GpuUuid != uuid) return null;
+                        int? currentMax = Bridge.Number(Bridge.Object(Bridge.Object(report.AmdGpu, "observation"), "clock"), "current_max_mhz");
+                        if (currentMax != target) return null;
+                        var rec = Bridge.Object(report.AmdGpu, "recovery");
+                        return rec == null || Bridge.Number(rec, "requested_mhz") == target
+                            ? "已确认显卡上限 " + MHz(target) : null;
+                    });
             }
             return new Operation("gpu offset apply " + uuid + " " + Bridge.Number(target),
                 report => report.GpuError == null && report.GpuUuid == uuid && Uniform(report.Gpu, target)

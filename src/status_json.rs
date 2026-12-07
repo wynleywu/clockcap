@@ -456,4 +456,42 @@ mod tests {
         assert!(output.contains(r#""observation_error":"device unavailable""#));
         assert!(output.contains(r#""state":"readback_unavailable""#));
     }
+
+    #[test]
+    fn serializes_amd_gpu_status_and_recovery_state() {
+        use clockcap::gpu_amd::{
+            AmdClockSnapshot, AmdGpuStatus, AmdObservation, AmdPendingRecovery, AmdRecoveryRecord,
+            AmdRecoveryState,
+        };
+        let status = AmdGpuStatus {
+            device_id: "AMD-00000100".into(),
+            observation: Ok(AmdObservation {
+                model: "AMD Radeon RX 7900 XTX".into(),
+                driver: "32.0.12011.1036".into(),
+                can_write_clock: true,
+                clock: Ok(AmdClockSnapshot {
+                    current_max_mhz: 2100,
+                    min_limit_mhz: 500,
+                    max_limit_mhz: 3000,
+                    step_mhz: 5,
+                    is_at_factory: false,
+                }),
+            }),
+            recovery: Some(AmdPendingRecovery {
+                record: AmdRecoveryRecord {
+                    id: "10000000-0000-0000-0000-000000000000".into(),
+                    device_id: "AMD-00000100".into(),
+                    driver: "32.0.12011.1036".into(),
+                    original_mhz: 2500,
+                    requested_mhz: 2100,
+                },
+                state: AmdRecoveryState::ReadyToRestore,
+            }),
+        };
+        let json = amd_gpu_json(&status, amd_gpu_ok(&status));
+        assert!(json.contains(r#""kind":"gpu_amd_status""#));
+        assert!(json.contains(r#""ok":true"#));
+        assert!(json.contains(r#""current_max_mhz":2100"#));
+        assert!(json.contains(r#""state":"ready_to_restore""#));
+    }
 }

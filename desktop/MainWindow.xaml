@@ -369,7 +369,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="时钟偏移" Style="{DynamicResource SecondaryText}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="GpuTargetLabel" Text="时钟偏移" Style="{DynamicResource SecondaryText}" VerticalAlignment="Center"/>
                                     <TextBox x:Name="GpuTarget" Grid.Column="1" Width="88" Text="-100" MaxLength="6"
                                              HorizontalContentAlignment="Right" AutomationProperties.Name="整卡图形时钟偏移 MHz"/>
                                     <TextBlock Grid.Column="2" Text="MHz" Style="{DynamicResource MutedText}" VerticalAlignment="Center" Margin="6,0,0,0"/>

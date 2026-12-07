@@ -165,6 +165,14 @@ pub fn status(device_id: &str) -> Result<AmdGpuStatus, String> {
         }
         Err(error) => Err(error),
     };
+    status_from_observation(device_id, observation)
+}
+
+pub(crate) fn status_from_observation(
+    device_id: &str,
+    observation: Result<AmdObservation, String>,
+) -> Result<AmdGpuStatus, String> {
+    validate_id(device_id)?;
     let record = read_record(&device_record_path(device_id)?)?;
     let recovery = record.map(|record| AmdPendingRecovery {
         state: classify_recovery(device_id, &record, observation.as_ref().ok()),
@@ -244,6 +252,12 @@ fn apply_clock(
             snapshot.min_limit_mhz, snapshot.max_limit_mhz
         ));
     }
+    if snapshot.step_mhz > 1 && (requested_mhz - snapshot.min_limit_mhz) % snapshot.step_mhz != 0 {
+        return Err(format!(
+            "Requested AMD GPU max clock must align with {} MHz steps from {} MHz",
+            snapshot.step_mhz, snapshot.min_limit_mhz
+        ));
+    }
     let original = snapshot.current_max_mhz;
     if requested_mhz == original {
         return Ok(AmdGpuApplied::AlreadyPresent { mhz: requested_mhz });
@@ -253,8 +267,14 @@ fn apply_clock(
         "1\n{device_id}\n{driver}\n{original}\n{requested_mhz}\n{id}\n"
     ))?;
 
-    // Re-check before writing hardware.
-    let recheck = backend.snapshot()?;
+    // Re-check before writing hardware; clear the journal if any pre-write check fails.
+    let recheck = match backend.snapshot() {
+        Ok(snap) => snap,
+        Err(error) => {
+            journal.clear()?;
+            return Err(error);
+        }
+    };
     if !recheck.is_at_factory || recheck.current_max_mhz != original {
         journal.clear()?;
         return Err("AMD GPU clock or tuning state changed before write".into());
@@ -271,7 +291,7 @@ fn apply_clock(
         Ok(())
     });
     if let Err(error) = result {
-        return match rollback_to_factory(backend, journal, original) {
+        return match rollback_to_factory(backend, journal, original, requested_mhz) {
             Ok(()) => Err(error),
             Err(restore) => Err(format!("{error}; recovery remains pending: {restore}")),
         };
@@ -286,7 +306,19 @@ fn rollback_to_factory(
     backend: &mut impl AmdClockBackend,
     journal: &Journal,
     original: i32,
+    requested: i32,
 ) -> Result<(), String> {
+    let current = backend.snapshot()?;
+    if current.current_max_mhz == original && current.is_at_factory {
+        journal.clear()?;
+        return Ok(());
+    }
+    if current.current_max_mhz != requested {
+        return Err(
+            "Current AMD GPU max clock changed externally during rollback; the recovery record was kept"
+                .into(),
+        );
+    }
     backend.reset_to_factory()?;
     let verified = backend.snapshot()?;
     if verified.current_max_mhz != original || !verified.is_at_factory {
@@ -310,7 +342,7 @@ fn restore_matching(device_id: &str, expected_id: Option<&str>) -> Result<AmdGpu
     validate_id(device_id)?;
     let path = device_record_path(device_id)?;
     let journal = Journal::lock(path.clone(), LOCK_NAME)?;
-    let Some(record) = confirmed_record(&path, expected_id)? else {
+    let Some(record) = confirmed_record(&path, device_id, expected_id)? else {
         return Ok(AmdGpuRestore::NoRecord);
     };
     let mut device = AdlxDevice::open(device_id)?;
@@ -382,7 +414,7 @@ fn dismiss_matching(
     validate_id(device_id)?;
     let path = device_record_path(device_id)?;
     let journal = Journal::lock(path.clone(), LOCK_NAME)?;
-    let Some(record) = confirmed_record(&path, expected_id)? else {
+    let Some(record) = confirmed_record(&path, device_id, expected_id)? else {
         return Ok(AmdRecoveryDismissal::NoRecord);
     };
     journal.clear()?;
@@ -391,9 +423,16 @@ fn dismiss_matching(
 
 fn confirmed_record(
     path: &Path,
+    device_id: &str,
     expected_id: Option<&str>,
 ) -> Result<Option<AmdRecoveryRecord>, String> {
     let record = read_record(path)?;
+    if record
+        .as_ref()
+        .is_some_and(|r| !r.device_id.eq_ignore_ascii_case(device_id))
+    {
+        return Err("AMD GPU recovery record does not match its device filename".into());
+    }
     if expected_id.is_some_and(|id| record.as_ref().map(|r| r.id.as_str()) != Some(id)) {
         return Err("AMD GPU recovery record changed; refresh and confirm again".into());
     }
@@ -412,7 +451,11 @@ mod tests {
         factory_mhz: i32,
         is_at_factory: bool,
         fail_write: bool,
+        fail_reset: bool,
+        fail_snapshot_on_call: Option<usize>,
+        snapshot_calls: std::cell::Cell<usize>,
         writes: Vec<i32>,
+        resets: usize,
     }
 
     impl MockAmdGpu {
@@ -422,13 +465,22 @@ mod tests {
                 factory_mhz,
                 is_at_factory: true,
                 fail_write: false,
+                fail_reset: false,
+                fail_snapshot_on_call: None,
+                snapshot_calls: std::cell::Cell::new(0),
                 writes: Vec::new(),
+                resets: 0,
             }
         }
     }
 
     impl AmdClockBackend for MockAmdGpu {
         fn snapshot(&self) -> Result<AmdClockSnapshot, String> {
+            let count = self.snapshot_calls.get() + 1;
+            self.snapshot_calls.set(count);
+            if self.fail_snapshot_on_call == Some(count) {
+                return Err("Injected snapshot failure".into());
+            }
             Ok(AmdClockSnapshot {
                 current_max_mhz: self.current_max_mhz,
                 min_limit_mhz: 500,
@@ -449,6 +501,10 @@ mod tests {
         }
 
         fn reset_to_factory(&mut self) -> Result<(), String> {
+            self.resets += 1;
+            if self.fail_reset {
+                return Err("Injected ADLX reset error".into());
+            }
             self.current_max_mhz = self.factory_mhz;
             self.is_at_factory = true;
             Ok(())
@@ -538,11 +594,94 @@ mod tests {
     fn failed_write_rolls_back_and_clears_record() {
         let mut gpu = MockAmdGpu::new(2500);
         gpu.fail_write = true;
+        gpu.fail_reset = true;
         let journal = test_journal();
         assert!(apply_clock(&mut gpu, &journal, DEV_ID, DRIVER, 2100).is_err());
+        assert_eq!(gpu.resets, 0);
         assert!(gpu.is_at_factory);
         assert_eq!(gpu.current_max_mhz, 2500);
         assert!(read_record(&journal.path).unwrap().is_none());
         cleanup(journal);
+    }
+
+    #[test]
+    fn pre_write_snapshot_failure_clears_journal_without_writing_hardware() {
+        let mut gpu = MockAmdGpu::new(2500);
+        gpu.fail_snapshot_on_call = Some(2);
+        let journal = test_journal();
+        assert!(apply_clock(&mut gpu, &journal, DEV_ID, DRIVER, 2100).is_err());
+        assert!(gpu.writes.is_empty());
+        assert!(read_record(&journal.path).unwrap().is_none());
+        cleanup(journal);
+    }
+
+    #[test]
+    fn rejects_unaligned_step_and_mismatched_device_record() {
+        let mut gpu = MockAmdGpu::new(2500);
+        let journal = test_journal();
+        let err = apply_clock(&mut gpu, &journal, DEV_ID, DRIVER, 2103).unwrap_err();
+        assert!(err.contains("align with 5 MHz steps"));
+        assert!(gpu.writes.is_empty());
+
+        let record_id = WindowsPower.new_id().unwrap().to_string();
+        journal
+            .create(&format!(
+                "1\nAMD-00000200\n{DRIVER}\n2500\n2100\n{record_id}\n"
+            ))
+            .unwrap();
+        let mismatch = confirmed_record(&journal.path, DEV_ID, Some(&record_id)).unwrap_err();
+        assert!(mismatch.contains("does not match its device filename"));
+        cleanup(journal);
+    }
+
+    #[test]
+    fn classifies_all_amd_recovery_states() {
+        let record = AmdRecoveryRecord {
+            id: WindowsPower.new_id().unwrap().to_string(),
+            device_id: DEV_ID.into(),
+            driver: DRIVER.into(),
+            original_mhz: 2500,
+            requested_mhz: 2100,
+        };
+        assert_eq!(
+            classify_recovery("AMD-00000200", &record, None),
+            AmdRecoveryState::DifferentDevice
+        );
+        assert_eq!(
+            classify_recovery(DEV_ID, &record, None),
+            AmdRecoveryState::ReadbackUnavailable
+        );
+        let mut obs = AmdObservation {
+            model: "RX 7900 XTX".into(),
+            driver: "25.1.1".into(),
+            can_write_clock: true,
+            clock: Ok(AmdClockSnapshot {
+                current_max_mhz: 2100,
+                min_limit_mhz: 500,
+                max_limit_mhz: 3000,
+                step_mhz: 5,
+                is_at_factory: false,
+            }),
+        };
+        assert_eq!(
+            classify_recovery(DEV_ID, &record, Some(&obs)),
+            AmdRecoveryState::DriverChanged
+        );
+        obs.driver = DRIVER.into();
+        assert_eq!(
+            classify_recovery(DEV_ID, &record, Some(&obs)),
+            AmdRecoveryState::ReadyToRestore
+        );
+        obs.clock = Ok(AmdClockSnapshot {
+            current_max_mhz: 2500,
+            min_limit_mhz: 500,
+            max_limit_mhz: 3000,
+            step_mhz: 5,
+            is_at_factory: true,
+        });
+        assert_eq!(
+            classify_recovery(DEV_ID, &record, Some(&obs)),
+            AmdRecoveryState::OriginalAlreadyPresent
+        );
     }
 }

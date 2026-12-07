@@ -90,12 +90,18 @@ pub(crate) fn probe() -> Result<Cpu, String> {
         .fold((first, first, 1), |(minimum, maximum, count), mhz| {
             (minimum.min(mhz), maximum.max(mhz), count + 1)
         });
+    let nominal_mhz = processors
+        .iter()
+        .map(|processor| processor.max_mhz)
+        .filter(|&mhz| mhz > 0)
+        .max()
+        .unwrap_or(maximum);
 
     Ok(Cpu {
         name: processor_name(),
         sampled_logical_processors,
         reported_mhz: minimum..=maximum,
-        max_turbo_mhz: max_turbo_mhz(maximum),
+        max_turbo_mhz: max_turbo_mhz(nominal_mhz),
         hottest_core_celsius: core_temperature(),
         package_temperature_celsius: super::pawnio_temperature::package_temperature(),
     })
@@ -196,7 +202,6 @@ fn parse_smbios_max_speed_mhz(raw: &[u8], base_mhz: u32) -> Option<u32> {
                 let speed = u16::from_le_bytes([table[offset + 0x14], table[offset + 0x15]]) as u32;
                 if speed != u16::MAX as u32
                     && speed <= 7_000
-                    && speed <= base_mhz.saturating_mul(2)
                     && let Some(valid) = valid_turbo_mhz(speed, base_mhz)
                 {
                     best = Some(best.map_or(valid, |prev| prev.max(valid)));
@@ -313,9 +318,25 @@ mod tests {
         raw.extend_from_slice(&table);
 
         assert_eq!(parse_smbios_max_speed_mhz(&raw, 3700), Some(5300));
+        // Low-base mobile or idle AMD CPU (e.g. 2000 MHz base, 5300 MHz boost) stays accepted.
+        assert_eq!(parse_smbios_max_speed_mhz(&raw, 2000), Some(5300));
         assert_eq!(parse_smbios_max_speed_mhz(&raw, 5400), None);
         assert_eq!(parse_smbios_max_speed_mhz(&raw[..4], 3700), None);
-        // Rejects unrealistic BIOS socket placeholder speeds such as 8300 MHz.
-        assert_eq!(parse_smbios_max_speed_mhz(&raw, 2000), None);
+
+        // Rejects unrealistic BIOS socket placeholder speeds such as 8300 MHz or u16::MAX.
+        let mut bogus_table = Vec::new();
+        for speed in [0u16, 8300u16, u16::MAX] {
+            let mut rec = [0u8; 0x1a];
+            rec[0] = 4;
+            rec[1] = 0x1a;
+            rec[0x14..0x16].copy_from_slice(&speed.to_le_bytes());
+            rec[0x18] = 0x41;
+            bogus_table.extend_from_slice(&rec);
+            bogus_table.extend_from_slice(&[0, 0]);
+        }
+        let mut bogus_raw = vec![0u8; 8];
+        bogus_raw[4..8].copy_from_slice(&(bogus_table.len() as u32).to_le_bytes());
+        bogus_raw.extend_from_slice(&bogus_table);
+        assert_eq!(parse_smbios_max_speed_mhz(&bogus_raw, 3700), None);
     }
 }
