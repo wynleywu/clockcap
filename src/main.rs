@@ -3,7 +3,7 @@ use std::process::ExitCode;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod status_json;
 
-const USAGE: &str = "Usage:\n  clockcap probe [--json]\n  clockcap dashboard --json [--gpu <GPU-UUID>]\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore [--if-scheme <GUID>]\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID> [--if-record <ID>]\n  clockcap gpu offset dismiss <GPU-UUID> --confirm [--if-record <ID>]";
+const USAGE: &str = "Usage:\n  clockcap probe [--json]\n  clockcap dashboard --json [--gpu <GPU-UUID|AMD-ID>]\n  clockcap cpu status [--json]\n  clockcap cpu apply <MHz>\n  clockcap cpu apply <1-100>% --base-mhz <MHz>\n  clockcap cpu restore [--if-scheme <GUID>]\n  clockcap gpu offset status <GPU-UUID> [--json]\n  clockcap gpu offset apply <GPU-UUID> <negative-MHz>\n  clockcap gpu offset restore <GPU-UUID> [--if-record <ID>]\n  clockcap gpu offset dismiss <GPU-UUID> --confirm [--if-record <ID>]\n  clockcap gpu amd status <AMD-ID> [--json]\n  clockcap gpu amd apply <AMD-ID> <max-MHz>\n  clockcap gpu amd restore <AMD-ID> [--if-record <ID>]\n  clockcap gpu amd dismiss <AMD-ID> --confirm [--if-record <ID>]";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -20,6 +20,7 @@ fn main() -> ExitCode {
         (Some("dashboard"), Some(flag)) if flag == "--json" => run_dashboard(args.collect()),
         (Some("cpu"), Some(action)) => run_cpu(action.to_str(), args.collect()),
         (Some("gpu"), Some(group)) if group == "offset" => run_gpu_offset(args.collect()),
+        (Some("gpu"), Some(group)) if group == "amd" => run_gpu_amd(args.collect()),
         (None | Some("-h" | "--help"), None) => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -170,6 +171,111 @@ fn format_gpu_status(status: clockcap::gpu_offset::GpuStatus) -> Result<String, 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 fn run_gpu_offset(_: Vec<std::ffi::OsString>) -> ExitCode {
     eprintln!("GPU offset operations require Windows x64.");
+    ExitCode::FAILURE
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn run_gpu_amd(args: Vec<std::ffi::OsString>) -> ExitCode {
+    use clockcap::gpu_amd::{self, AmdGpuApplied, AmdGpuRestore, AmdRecoveryDismissal};
+
+    let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+    let result = match args.as_deref() {
+        Some(["status", id, "--json"]) => return status_json::print_amd_gpu(gpu_amd::status(id)),
+        Some(["status", id]) => gpu_amd::status(id).and_then(format_amd_status),
+        Some(["restore", id]) => gpu_amd::restore(id).map(format_amd_restore),
+        Some(["restore", id, "--if-record", record]) => {
+            gpu_amd::restore_if_record(id, record).map(format_amd_restore)
+        }
+        Some(["apply", id, mhz]) => mhz
+            .parse()
+            .map_err(|_| "Expected a positive whole number in MHz".into())
+            .and_then(|clock| gpu_amd::apply(id, clock))
+            .map(|result| match result {
+                AmdGpuApplied::AlreadyPresent { mhz } => {
+                    format!("AMD GPU max clock already reads {mhz} MHz")
+                }
+                AmdGpuApplied::Applied {
+                    original_mhz,
+                    verified_mhz,
+                } => format!(
+                    "AMD GPU max clock applied and verified: {verified_mhz} MHz\nSaved original max clock: {original_mhz} MHz"
+                ),
+            }),
+        Some(["dismiss", id, "--confirm"]) => {
+            gpu_amd::dismiss_recovery(id).map(format_amd_dismissal)
+        }
+        Some(["dismiss", id, "--confirm", "--if-record", record]) => {
+            gpu_amd::dismiss_recovery_if_record(id, record).map(format_amd_dismissal)
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    return print_result(result);
+
+    fn format_amd_restore(result: AmdGpuRestore) -> String {
+        match result {
+            AmdGpuRestore::NoRecord => "No ClockCap AMD GPU recovery record".into(),
+            AmdGpuRestore::OriginalAlreadyPresent { mhz } => {
+                format!("Original AMD GPU max clock is already present: {mhz} MHz")
+            }
+            AmdGpuRestore::Restored { mhz } => {
+                format!("Restored original AMD GPU factory max clock: {mhz} MHz")
+            }
+        }
+    }
+
+    fn format_amd_dismissal(result: AmdRecoveryDismissal) -> String {
+        match result {
+            AmdRecoveryDismissal::NoRecord => "No ClockCap AMD GPU recovery record".into(),
+            AmdRecoveryDismissal::Dismissed(record) => format!(
+                "Dismissed recovery for {} ({} -> {} MHz). No GPU settings were changed.",
+                record.device_id, record.original_mhz, record.requested_mhz
+            ),
+        }
+    }
+
+    fn format_amd_status(status: clockcap::gpu_amd::AmdGpuStatus) -> Result<String, String> {
+        let mut output = match status.observation {
+            Ok(gpu) => {
+                let header = format!("{} (driver {})", gpu.model, gpu.driver);
+                match gpu.clock {
+                    Ok(snap) => format!(
+                        "{header}\nMax graphics clock: {} MHz (range {} to {} MHz, step {} MHz, factory: {})",
+                        snap.current_max_mhz,
+                        snap.min_limit_mhz,
+                        snap.max_limit_mhz,
+                        snap.step_mhz,
+                        snap.is_at_factory
+                    ),
+                    Err(error) if status.recovery.is_some() => {
+                        format!("{header}\nAMD GPU readback unavailable: {error}")
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) if status.recovery.is_some() => {
+                format!("AMD GPU readback unavailable: {error}")
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(pending) = status.recovery {
+            output.push_str(&format!(
+                "\nPending recovery for {} (original {} MHz, requested {} MHz, state {:?})",
+                pending.record.device_id,
+                pending.record.original_mhz,
+                pending.record.requested_mhz,
+                pending.state
+            ));
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn run_gpu_amd(_: Vec<std::ffi::OsString>) -> ExitCode {
+    eprintln!("AMD GPU operations require Windows x64.");
     ExitCode::FAILURE
 }
 
@@ -350,6 +456,25 @@ fn run_probe() -> ExitCode {
                 println!(
                     "    Core: {} | Memory: {}",
                     mhz(gpu.core_mhz),
+                    mhz(gpu.memory_mhz)
+                );
+            }
+        }
+        Err(error) => println!("  Unavailable: {error}"),
+    }
+
+    println!("AMD telemetry (ADLX):");
+    match report.amd_gpus {
+        Ok(gpus) => {
+            if gpus.is_empty() {
+                println!("  No AMD GPUs returned");
+            }
+            for gpu in gpus {
+                println!("  {} (driver {}, {})", gpu.name, gpu.driver_version, gpu.id);
+                println!(
+                    "    Core: {} | Max: {} | Memory: {}",
+                    mhz(gpu.core_mhz),
+                    mhz(gpu.max_core_mhz),
                     mhz(gpu.memory_mhz)
                 );
             }

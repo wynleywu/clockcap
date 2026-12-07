@@ -23,9 +23,12 @@ namespace ClockCapDesktop
         private static string cachedCli;
         private const string GuidPattern = @"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
         private static readonly Regex Uuid = new Regex(@"\AGPU-" + GuidPattern + @"\z", RegexOptions.CultureInvariant);
+        private static readonly Regex AmdId = new Regex(@"\AAMD-[a-fA-F0-9]{8}\z", RegexOptions.CultureInvariant);
         private static readonly Regex Record = new Regex(@"\A" + GuidPattern + @"\z", RegexOptions.CultureInvariant);
 
         internal static bool IsUuid(string value) { return value != null && Uuid.IsMatch(value); }
+        internal static bool IsAmdId(string value) { return value != null && AmdId.IsMatch(value); }
+        internal static bool IsGpuId(string value) { return IsUuid(value) || IsAmdId(value); }
         internal static bool IsRecord(string value) { return value != null && Record.IsMatch(value); }
         internal static string Number(int value) { return value.ToString(CultureInfo.InvariantCulture); }
 

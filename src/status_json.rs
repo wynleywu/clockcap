@@ -2,11 +2,13 @@ use std::fmt::Write;
 use std::process::ExitCode;
 
 use clockcap::cpu_policy::{CpuRecoveryState, CpuStatus};
+use clockcap::gpu_amd::{AmdGpuStatus, AmdRecoveryState};
 use clockcap::gpu_offset::{GpuStatus, RecoveryState};
 use clockcap::{DashboardReport, ProbeReport};
 
 const CPU: &str = "cpu_status";
 const GPU: &str = "gpu_offset_status";
+const AMD_GPU: &str = "gpu_amd_status";
 
 pub(super) fn print_probe(report: ProbeReport) -> ExitCode {
     println!("{}", probe_json(&report));
@@ -19,6 +21,11 @@ pub(super) fn print_dashboard(report: DashboardReport) -> ExitCode {
         Some(Err(error)) => error_json(GPU, &error),
         None => "null".into(),
     };
+    let amd_gpu = match report.amd_gpu {
+        Some(Ok(status)) => amd_gpu_json(&status, amd_gpu_ok(&status)),
+        Some(Err(error)) => error_json(AMD_GPU, &error),
+        None => "null".into(),
+    };
     let curve = nullable(report.gpu_curve.map(|curve| {
         format!(
             "{{\"driver_mhz\":{},\"afterburner_mhz\":{},\"conflict\":{},\"error\":{}}}",
@@ -29,7 +36,7 @@ pub(super) fn print_dashboard(report: DashboardReport) -> ExitCode {
         )
     }));
     println!(
-        "{{\"schema_version\":1,\"kind\":\"dashboard\",\"ok\":true,\"gpu_uuid\":{},\"probe\":{},\"cpu\":{},\"gpu\":{gpu},\"gpu_curve\":{curve}}}",
+        "{{\"schema_version\":1,\"kind\":\"dashboard\",\"ok\":true,\"gpu_uuid\":{},\"probe\":{},\"cpu\":{},\"gpu\":{gpu},\"gpu_curve\":{curve},\"amd_gpu\":{amd_gpu}}}",
         nullable(report.gpu_uuid.as_deref().map(quote)),
         probe_json(&report.probe),
         match report.cpu {
@@ -69,8 +76,28 @@ fn probe_json(report: &ProbeReport) -> String {
             format!("[{entries}]")
         }));
     let gpu_error = nullable(report.nvidia_gpus.as_ref().err().map(|error| quote(error)));
+    let amd = nullable(report.amd_gpus.as_ref().ok().map(|gpus| {
+        let entries = gpus
+            .iter()
+            .map(|gpu| {
+                format!(
+                    "{{\"name\":{},\"id\":{},\"driver\":{},\"core_mhz\":{},\"max_core_mhz\":{},\"memory_mhz\":{},\"temperature_celsius\":{}}}",
+                    quote(&gpu.name),
+                    quote(&gpu.id),
+                    quote(&gpu.driver_version),
+                    nullable(gpu.core_mhz.map(|mhz| mhz.to_string())),
+                    nullable(gpu.max_core_mhz.map(|mhz| mhz.to_string())),
+                    nullable(gpu.memory_mhz.map(|mhz| mhz.to_string())),
+                    nullable(gpu.temperature_celsius.map(|celsius| celsius.to_string()))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("[{entries}]")
+    }));
+    let amd_error = nullable(report.amd_gpus.as_ref().err().map(|error| quote(error)));
     format!(
-        "{{\"schema_version\":1,\"kind\":\"probe\",\"ok\":true,\"cpu\":{cpu},\"cpu_error\":{cpu_error},\"display_adapters\":[{adapters}],\"nvidia_gpus\":{nvidia},\"nvidia_error\":{gpu_error}}}"
+        "{{\"schema_version\":1,\"kind\":\"probe\",\"ok\":true,\"cpu\":{cpu},\"cpu_error\":{cpu_error},\"display_adapters\":[{adapters}],\"nvidia_gpus\":{nvidia},\"nvidia_error\":{gpu_error},\"amd_gpus\":{amd},\"amd_error\":{amd_error}}}"
     )
 }
 
@@ -94,6 +121,89 @@ pub(super) fn print_gpu(status: Result<GpuStatus, String>) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+pub(super) fn print_amd_gpu(status: Result<AmdGpuStatus, String>) -> ExitCode {
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => return print_error(AMD_GPU, &error),
+    };
+    let ok = amd_gpu_ok(&status);
+    println!("{}", amd_gpu_json(&status, ok));
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn amd_gpu_ok(status: &AmdGpuStatus) -> bool {
+    status
+        .observation
+        .as_ref()
+        .is_ok_and(|gpu| gpu.clock.is_ok())
+        || status.recovery.is_some()
+}
+
+fn amd_gpu_json(status: &AmdGpuStatus, ok: bool) -> String {
+    let observation = nullable(status.observation.as_ref().ok().map(|gpu| {
+        let clock = nullable(gpu.clock.as_ref().ok().map(|snap| {
+            format!(
+                "{{\"current_max_mhz\":{},\"minimum_mhz\":{},\"maximum_mhz\":{},\"step_mhz\":{},\"is_at_factory\":{}}}",
+                snap.current_max_mhz,
+                snap.min_limit_mhz,
+                snap.max_limit_mhz,
+                snap.step_mhz,
+                snap.is_at_factory
+            )
+        }));
+        let error = nullable(gpu.clock.as_ref().err().map(|error| quote(error)));
+        format!(
+            "{{\"model\":{},\"driver\":{},\"can_write_clock\":{},\"clock\":{clock},\"clock_error\":{error}}}",
+            quote(&gpu.model),
+            quote(&gpu.driver),
+            gpu.can_write_clock
+        )
+    }));
+    let error = nullable(status.observation.as_ref().err().map(|error| quote(error)));
+    let recovery = nullable(status.recovery.as_ref().map(|pending| {
+        format!(
+            concat!(
+                "{{\"device_id\":{},\"driver\":{},\"original_mhz\":{},",
+                "\"requested_mhz\":{},\"state\":{},\"id\":{}}}"
+            ),
+            quote(&pending.record.device_id),
+            quote(&pending.record.driver),
+            pending.record.original_mhz,
+            pending.record.requested_mhz,
+            quote(amd_recovery_state(&pending.state)),
+            quote(&pending.record.id)
+        )
+    }));
+    format!(
+        concat!(
+            "{{\"schema_version\":1,\"kind\":{},\"ok\":{ok},\"device_id\":{},",
+            "\"observation\":{observation},\"observation_error\":{error},\"recovery\":{recovery}}}"
+        ),
+        quote(AMD_GPU),
+        quote(&status.device_id),
+        ok = ok,
+        observation = observation,
+        error = error,
+        recovery = recovery
+    )
+}
+
+fn amd_recovery_state(state: &AmdRecoveryState) -> &'static str {
+    match state {
+        AmdRecoveryState::DifferentDevice => "different_device",
+        AmdRecoveryState::DriverChanged => "driver_changed",
+        AmdRecoveryState::ReadbackUnavailable => "readback_unavailable",
+        AmdRecoveryState::OriginalAlreadyPresent => "original_already_present",
+        AmdRecoveryState::ClockChanged => "clock_changed",
+        AmdRecoveryState::OriginalOutsideRange => "original_outside_range",
+        AmdRecoveryState::ReadyToRestore => "ready_to_restore",
     }
 }
 
@@ -275,6 +385,7 @@ mod tests {
                     memory_mhz: Some(9751),
                     temperature_celsius: Some(39),
                 }]),
+                amd_gpus: Ok(Vec::new()),
             },
             cpu: Ok(CpuStatus {
                 active_scheme: "10000000-0000-0000-0000-000000000000".into(),
@@ -284,6 +395,7 @@ mod tests {
             gpu_uuid: Some("GPU-00000000-0000-0000-0000-000000000001".into()),
             gpu_curve: None,
             gpu: Some(Err("device unavailable".into())),
+            amd_gpu: None,
         };
         let gpu = match report.gpu {
             Some(Err(error)) => error_json(GPU, &error),

@@ -1,5 +1,5 @@
-//! Read-only voltage/frequency observations. The private NVAPI layout is
-//! enabled only for the GPU/driver combination verified by ClockCap.
+//! Read-only voltage/frequency observations via NVAPI and Afterburner shared memory.
+//! Driver curve points are strictly validated before allowing GPU writes.
 use std::ffi::{CStr, c_void};
 use std::mem::{size_of, transmute};
 use std::ptr::null_mut;
@@ -72,7 +72,7 @@ fn classify(
     }
 }
 
-pub(crate) fn observe(device: &Device<'_>, verified: bool) -> CurveStatus {
+pub(crate) fn observe(device: &Device<'_>) -> CurveStatus {
     let pci = match device.pci_info() {
         Ok(pci) if pci.domain == 0 && pci.function().is_some() => pci,
         _ => {
@@ -83,17 +83,13 @@ pub(crate) fn observe(device: &Device<'_>, verified: bool) -> CurveStatus {
         }
     };
     let afterburner = read_afterburner(&pci);
-    let driver = if verified {
-        read_driver(&pci)
-    } else {
-        Err("GPU curve query is not verified for this device and driver".into())
-    };
+    let driver = read_driver(&pci);
     classify(driver, afterburner)
 }
 
 /// Recheck under the caller's recovery lock at the point of a GPU mutation.
 pub(crate) fn ensure_write_safe(device: &Device<'_>) -> Result<(), String> {
-    let status = observe(device, true);
+    let status = observe(device);
     if status.conflict {
         return Err("Custom GPU frequency curve detected; ClockCap left the GPU unchanged".into());
     }

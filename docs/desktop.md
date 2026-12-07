@@ -35,9 +35,9 @@ WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方
 
 ### 显卡百分比参考与外部调校
 
-首页两个滑条范围都是 80–100%。CPU 优先使用 CPUID 提供的有效最大睿频，以 Windows 电源管理报告值作为备用参考。显卡使用当前可确认的驱动图形时钟曲线平台，按参考频率与保留百分比换算 MHz 降幅。曲线可核对但没有平台时，可给当前选中的显卡手动填写参考值。100% 跳过显卡写入。高级视图单独展示实时频率、平台和可读取的驱动最大时钟。
+首页两个滑条范围都是 80–100%。CPU 优先使用 CPUID `0x16` 提供的有效最大睿频，不可用时回退至 SMBIOS Type 4 `Max Speed`（覆盖 AMD Ryzen 与部分 Intel 平台），再以 Windows 电源管理报告值作为备用参考。NVIDIA 显卡使用当前可确认的驱动图形时钟曲线平台，按参考频率与保留百分比换算 MHz 降幅；AMD Radeon 显卡通过 ADLX 读取出厂最大图形频率并换算硬上限 MHz。曲线可核对但没有平台时，可给当前选中的 NVIDIA 显卡手动填写参考值。100% 跳过显卡写入。高级视图单独展示实时频率、平台/上限和可读取的驱动最大时钟。
 
-当前驱动曲线读取适用于 RTX 3090 / 610.88。发现 Afterburner 自定义曲线或驱动逐点偏移明显不一致时，界面显示可读取的曲线来源并禁用显卡调整。曲线状态无法确认时也暂停显卡写入。CLI 在恢复锁内检查曲线，并在写入前再次核对偏移。已有恢复记录会保留，处理器可以独立操作。Afterburner 检测依赖可见的运行进程和共享内存，其他工具的检测限于驱动可读回的逐点调整。外部工具仍可能在两次驱动调用之间改写设置。
+NVIDIA 驱动曲线读取面向所有支持设备放开并做结构与单调性自校验。发现 Afterburner 自定义曲线或驱动逐点偏移明显不一致时，界面显示可读取的曲线来源并禁用显卡调整；曲线状态无法确认时也暂停显卡写入。AMD 显卡检测到非出厂自定义调校（`is_at_factory = false`）时同样阻止覆盖。CLI 在恢复锁内复检状态并在写入前再次核对，写入后读回不符立即尝试回滚。已有恢复记录会保留，处理器可以独立操作。
 
 `dashboard --json` 的 `gpu_curve` 属于选中 UUID，可为空。对象内 `driver_mhz` 和 `afterburner_mhz` 是各自识别到的平台，可独立为空。显卡写入要求 `conflict` 为 `false` 且 `error` 为 `null`，并通过原有权限与驱动检查。单独的 `gpu offset status` 查询偏移及恢复记录。
 
@@ -58,7 +58,7 @@ WPF 用 `dashboard --json [--gpu <GPU-UUID>]` 一次读取探测、CPU 电源方
 
 ## CPU 封装温度
 
-直接读取适用于带封装温度传感器的 Intel Comet Lake-S（CPUID 06_A5H）。配置完成后，管理员启动 ClockCap 即可读取，Core Temp 可关闭。
+直接读取适用于支持 Package Thermal Management（CPUID Leaf 6 Bit 6）的 Intel 处理器。配置完成后，管理员启动 ClockCap 即可读取，Core Temp 可关闭。未检测到默认路径下的 PawnIO 且 LHM 未返回 CPU 传感器时，桌面端会提示「未检测到 PawnIO」。
 
 1. 安装 [官方签名版 PawnIO 2.2.0](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0)。
 2. 从 [PawnIO.Modules 0.2.12](https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12) 解压 `IntelMSR.bin`，放到 `%LOCALAPPDATA%\ClockCap`。支持的文件 SHA-256 为 `30a5a302283de1e080dfee99e686eca91d7e53e911095cb91a320fb961f1ce12`。

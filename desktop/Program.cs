@@ -283,11 +283,13 @@ namespace ClockCapDesktop
         internal Data Cpu;
         internal Data Gpu;
         internal Data GpuCurve;
+        internal Data AmdGpu;
         internal LibreTemperatures Libre;
         internal string GpuUuid;
         internal string ProbeError;
         internal string CpuError;
         internal string GpuError;
+        internal string AmdGpuError;
 
         private static Data Read(string args, string kind, out string error)
         {
@@ -299,7 +301,7 @@ namespace ClockCapDesktop
         {
             var snapshot = new Snapshot();
             Data report = Read(
-                Bridge.IsUuid(selected) ? "dashboard --json --gpu " + selected : "dashboard --json",
+                Bridge.IsGpuId(selected) ? "dashboard --json --gpu " + selected : "dashboard --json",
                 "dashboard",
                 out snapshot.ProbeError);
             snapshot.Libre = LibreTemperatures.Read();
@@ -308,9 +310,10 @@ namespace ClockCapDesktop
             snapshot.ProbeError = snapshot.Probe == null ? "桌面界面无法读取探测结果。" : null;
             snapshot.Cpu = Section(report, "cpu", "cpu_status", out snapshot.CpuError);
             snapshot.GpuUuid = Bridge.Text(report, "gpu_uuid");
-            if (!Bridge.IsUuid(snapshot.GpuUuid)) snapshot.GpuUuid = selected;
+            if (!Bridge.IsGpuId(snapshot.GpuUuid)) snapshot.GpuUuid = selected;
             snapshot.Gpu = Section(report, "gpu", "gpu_offset_status", out snapshot.GpuError);
             snapshot.GpuCurve = Bridge.Object(report, "gpu_curve");
+            snapshot.AmdGpu = Section(report, "amd_gpu", "gpu_amd_status", out snapshot.AmdGpuError);
             return snapshot;
         }
 
@@ -382,13 +385,17 @@ namespace ClockCapDesktop
         private void Shown(string name, bool shown) { Ui<FrameworkElement>(name).Visibility = shown ? Visibility.Visible : Visibility.Hidden; }
         private void Enabled(string name, bool value) { Ui<FrameworkElement>(name).IsEnabled = value; }
         private GpuChoice Selection { get { return Ui<ComboBox>("GpuPicker").SelectedItem as GpuChoice; } }
-        private Data Pending { get { return Bridge.Object(current.Gpu, "recovery"); } }
+        private bool IsAmd { get { return Bridge.IsAmdId(current.GpuUuid); } }
+        private Data ActiveGpuData { get { return IsAmd ? current.AmdGpu : current.Gpu; } }
+        private string ActiveGpuError { get { return IsAmd ? current.AmdGpuError : current.GpuError; } }
+        private Data AmdClock { get { return Bridge.Object(Bridge.Object(current.AmdGpu, "observation"), "clock"); } }
+        private Data Pending { get { return Bridge.Object(ActiveGpuData, "recovery"); } }
         private string RecoveryState { get { return Bridge.Text(Pending, "state"); } }
         private string RecordId { get { return Bridge.Text(Pending, "id"); } }
         private bool ReadyToRestore
         {
             get { return gpuStatusCurrent && (RecoveryState == "original_already_present"
-                || (RecoveryState == "ready_to_restore" && GpuCurveSafe)); }
+                || (RecoveryState == "ready_to_restore" && (IsAmd || GpuCurveSafe))); }
         }
         private Data CpuRecord { get { return Bridge.Object(current.Cpu, "recovery"); } }
         private bool CpuPending { get { return CpuRecord != null; } }
@@ -709,11 +716,14 @@ namespace ClockCapDesktop
                 var choices = Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
                     .Where(entry => Bridge.IsUuid(Bridge.Text(entry, "uuid")))
                     .Select(entry => new GpuChoice { Uuid = Bridge.Text(entry, "uuid"), Name = Bridge.Text(entry, "name") ?? "NVIDIA GPU" }).ToList();
+                choices.AddRange(Bridge.Array(current.Probe, "amd_gpus").Select(entry => entry as Data)
+                    .Where(entry => Bridge.IsAmdId(Bridge.Text(entry, "id")))
+                    .Select(entry => new GpuChoice { Uuid = Bridge.Text(entry, "id"), Name = Bridge.Text(entry, "name") ?? "AMD Radeon GPU" }));
                 if (previous != null && choices.All(choice => choice.Uuid != previous.Uuid)) choices.Add(previous);
-                if (Bridge.IsUuid(current.GpuUuid) && choices.All(choice => choice.Uuid != current.GpuUuid))
+                if (Bridge.IsGpuId(current.GpuUuid) && choices.All(choice => choice.Uuid != current.GpuUuid))
                     choices.Add(new GpuChoice {
                         Uuid = current.GpuUuid,
-                        Name = Bridge.Text(Bridge.Object(current.Gpu, "observation"), "model") ?? "手动查询 GPU"
+                        Name = Bridge.Text(Bridge.Object(ActiveGpuData, "observation"), "model") ?? "手动查询 GPU"
                     });
                 var picker = Ui<ComboBox>("GpuPicker");
                 var old = picker.ItemsSource as IEnumerable<GpuChoice>;
@@ -733,10 +743,11 @@ namespace ClockCapDesktop
                 Text("HomeCpuName", cpuName);
                 var libre = gpuStatusCurrent ? current.Libre : null;
                 bool libreGpuPresent = libre != null && libre.Gpus.Length != 0;
-                Text("HomeGpuName", Selection == null ? (libreGpuPresent ? "LibreHardwareMonitor 监测" : "未读取到 NVIDIA 显卡") : Selection.Name);
+                Text("HomeGpuName", Selection == null ? (libreGpuPresent ? "LibreHardwareMonitor 监测" : "未读取到支持的显卡") : Selection.Name);
+                string cpuMissingTemp = HasDefaultPawnIo() ? "温度暂不可用" : "温度暂不可用 · 未检测到 PawnIO";
                 string cpuTemperature = TemperatureText("封装温度", cpu, "package_temperature_celsius")
                     ?? TemperatureText("最高核心温度", cpu, "hottest_core_celsius")
-                    ?? (libre == null || libre.Cpu == null ? "温度暂不可用" : libre.Cpu + " · LHM");
+                    ?? (libre == null || libre.Cpu == null ? cpuMissingTemp : libre.Cpu + " · LHM");
                 Text("HomeCpuTemperature", cpuTemperature);
                 Text("CpuRecoveryTemperature", cpuTemperature);
                 int? cpuTurbo = Bridge.Number(cpu, "max_turbo_mhz");
@@ -748,9 +759,13 @@ namespace ClockCapDesktop
                         : "类别 " + i + " · AC " + Cap(Bridge.Number(row as Data, "ac_mhz"))
                             + " / DC " + Cap(Bridge.Number(row as Data, "dc_mhz")))));
 
-                var measured = Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
-                    .FirstOrDefault(entry => current.GpuUuid != null
-                        && String.Equals(Bridge.Text(entry, "uuid"), current.GpuUuid, StringComparison.OrdinalIgnoreCase));
+                var measured = IsAmd
+                    ? Bridge.Array(current.Probe, "amd_gpus").Select(entry => entry as Data)
+                        .FirstOrDefault(entry => current.GpuUuid != null
+                            && String.Equals(Bridge.Text(entry, "id"), current.GpuUuid, StringComparison.OrdinalIgnoreCase))
+                    : Bridge.Array(current.Probe, "nvidia_gpus").Select(entry => entry as Data)
+                        .FirstOrDefault(entry => current.GpuUuid != null
+                            && String.Equals(Bridge.Text(entry, "uuid"), current.GpuUuid, StringComparison.OrdinalIgnoreCase));
                 string gpuTemperature = TemperatureText("核心温度", measured, "temperature_celsius") ?? "温度暂不可用";
                 Text("HomeGpuTemperature", gpuTemperature);
                 Text("GpuRecoveryTemperature", gpuTemperature);
@@ -759,22 +774,26 @@ namespace ClockCapDesktop
                 Text("LibreGpuSummary", !libreGpuPresent ? "" : libre.Gpus.Length == 1
                     ? "LHM · " + libre.Gpus[0] : "查看 " + libre.Gpus.Length + " 张显卡温度 · LHM");
                 int? measuredCore = Bridge.Number(measured, "core_mhz");
-                int? driverPlatform = Bridge.Number(current.GpuCurve, "driver_mhz");
+                int? driverPlatform = IsAmd ? Bridge.Number(AmdClock, "current_max_mhz") : Bridge.Number(current.GpuCurve, "driver_mhz");
                 int? maxCore = Bridge.Number(measured, "max_core_mhz");
 
-                var observation = Bridge.Object(current.Gpu, "observation");
+                var observation = Bridge.Object(ActiveGpuData, "observation");
                 string driver = Bridge.Text(observation, "driver") ?? Bridge.Text(measured, "driver") ?? "—";
-                string gpuClockSummary = driverPlatform.HasValue ? "曲线 " + MHz(driverPlatform)
+                string gpuClockSummary = driverPlatform.HasValue ? (IsAmd ? "上限 " : "曲线 ") + MHz(driverPlatform)
                     : maxCore.HasValue ? "上限 " + MHz(maxCore)
                     : "实时 " + MHz(measuredCore);
                 Text("GpuReading", gpuClockSummary + " · 驱动 " + driver);
-                var gpuError = current.GpuError ?? Bridge.Text(current.Gpu, "observation_error") ?? Bridge.Text(observation, "offset_error");
-                var discoveryError = current.ProbeError ?? Bridge.Text(current.Probe, "nvidia_error");
-                bool showLookup = discoveryError != null || Bridge.Array(current.Probe, "nvidia_gpus").Length == 0;
+                var gpuError = ActiveGpuError
+                    ?? Bridge.Text(ActiveGpuData, "observation_error")
+                    ?? Bridge.Text(observation, IsAmd ? "clock_error" : "offset_error");
+                var discoveryError = current.ProbeError
+                    ?? (choices.Count == 0 ? (Bridge.Text(current.Probe, "nvidia_error") ?? Bridge.Text(current.Probe, "amd_error")) : null);
+                bool showLookup = choices.Count == 0;
                 Visible("GpuLookupRow", showLookup);
                 Visible("GpuPicker", !showLookup);
-                Text("GpuPolicy", Selection == null ? "未发现可查询的 NVIDIA 显卡。" :
-                    "当前偏移 " + OffsetText(current.Gpu) + (gpuError == null ? "" : " · 偏移读回不可用"));
+                Text("GpuPolicy", Selection == null ? "未发现可查询的显卡。"
+                    : IsAmd ? "当前上限 " + MHz(Bridge.Number(AmdClock, "current_max_mhz")) + (gpuError == null ? "" : " · 上限读回不可用")
+                    : "当前偏移 " + OffsetText(current.Gpu) + (gpuError == null ? "" : " · 偏移读回不可用"));
 
                 RenderCpuRecovery();
                 RenderRecovery();
@@ -783,6 +802,17 @@ namespace ClockCapDesktop
                     DateTime.Now.ToString("HH:mm:ss")));
             }
             finally { rendering = false; }
+        }
+
+        private static bool HasDefaultPawnIo()
+        {
+            try
+            {
+                string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                return !String.IsNullOrEmpty(programFiles)
+                    && File.Exists(Path.Combine(programFiles, "PawnIO", "PawnIOLib.dll"));
+            }
+            catch { return false; }
         }
 
         private string TemperatureText(string label, Data device, string field)
@@ -899,17 +929,18 @@ namespace ClockCapDesktop
             string title, reason;
             switch (state)
             {
-                case "ready_to_restore": title = "显卡 · 可恢复原偏移"; reason = "当前读回值与上次应用值一致。"; break;
-                case "original_already_present": title = "显卡 · 原偏移已生效"; reason = "可完成恢复并直接清理记录。"; break;
+                case "ready_to_restore": title = IsAmd ? "显卡 · 可恢复原频率上限" : "显卡 · 可恢复原偏移"; reason = "当前读回值与上次应用值一致。"; break;
+                case "original_already_present": title = IsAmd ? "显卡 · 原频率上限已生效" : "显卡 · 原偏移已生效"; reason = "可完成恢复并直接清理记录。"; break;
                 case "driver_changed": title = "显卡 · 驱动已变化";
-                    reason = "记录 " + Bridge.Text(record, "driver") + " · 当前 " + (Bridge.Text(Bridge.Object(current.Gpu, "observation"), "driver") ?? "未知"); break;
-                case "offset_changed": title = "显卡 · 偏移已变化"; reason = "当前设置与保存原值和上次应用值均不同。"; break;
-                case "readback_unavailable": title = "显卡 · 无法确认当前偏移";
-                    reason = Bridge.Text(current.Gpu, "observation_error") ?? Bridge.Text(Bridge.Object(current.Gpu, "observation"), "offset_error") ?? "请重新检测。"; break;
-                case "original_outside_range": title = "显卡 · 原偏移超出范围"; reason = "当前驱动无法按记录恢复原值。"; break;
-                default: title = "显卡 · 暂无法恢复"; reason = "该设备和驱动组合未通过恢复验证。"; break;
+                    reason = "记录 " + Bridge.Text(record, "driver") + " · 当前 " + (Bridge.Text(Bridge.Object(ActiveGpuData, "observation"), "driver") ?? "未知"); break;
+                case "offset_changed":
+                case "clock_changed": title = IsAmd ? "显卡 · 频率上限已变化" : "显卡 · 偏移已变化"; reason = "当前设置与保存原值和上次应用值均不同。"; break;
+                case "readback_unavailable": title = IsAmd ? "显卡 · 无法确认当前频率上限" : "显卡 · 无法确认当前偏移";
+                    reason = Bridge.Text(ActiveGpuData, "observation_error") ?? Bridge.Text(Bridge.Object(ActiveGpuData, "observation"), IsAmd ? "clock_error" : "offset_error") ?? "请重新检测。"; break;
+                case "original_outside_range": title = IsAmd ? "显卡 · 原频率超出范围" : "显卡 · 原偏移超出范围"; reason = "当前驱动无法按记录恢复原值。"; break;
+                default: title = "显卡 · 暂无法恢复"; reason = "该设备和驱动组合暂不支持写入恢复。"; break;
             }
-            if (state == "ready_to_restore" && !GpuCurveSafe)
+            if (state == "ready_to_restore" && !IsAmd && !GpuCurveSafe)
             {
                 title = "显卡 · 暂停恢复";
                 reason = GpuCurveIssue;
@@ -917,22 +948,22 @@ namespace ClockCapDesktop
             if (!Bridge.IsRecord(RecordId)) reason += " 旧版记录需用 CLI 处理。";
 
             bool ready = ReadyToRestore;
-            currentGpuUuidFull = Bridge.Text(record, "uuid");
+            currentGpuUuidFull = Bridge.Text(record, IsAmd ? "device_id" : "uuid");
             string gpuLabel = Selection == null ? "GPU" : Selection.Name;
             Text("RecoveryTitle", title);
             Ui<TextBlock>("RecoveryTitle").Foreground = Res(ready ? "Ink" : "Alert");
             Text("RecoveryDevice", gpuLabel + " · " + ShortId(currentGpuUuidFull));
             Ui<Button>("RecoveryDeviceButton").ToolTip = String.IsNullOrEmpty(currentGpuUuidFull)
-                ? "无 UUID" : "点击复制完整 UUID：" + currentGpuUuidFull;
+                ? "无设备 ID" : "点击复制完整 ID：" + currentGpuUuidFull;
             Text("RecoveryOriginal", MHz(Bridge.Number(record, "original_mhz")));
             Text("RecoveryRequested", MHz(Bridge.Number(record, "requested_mhz")));
-            Text("RecoveryCurrent", OffsetText(current.Gpu));
+            Text("RecoveryCurrent", IsAmd ? MHz(Bridge.Number(AmdClock, "current_max_mhz")) : OffsetText(current.Gpu));
             Ui<TextBlock>("RecoveryCurrent").Foreground = Res(ready ? "Ink" : "Alert");
             Text("RecoveryReason", reason);
             card.Background = Res(ready ? "Surface" : "AlertSurface");
             card.BorderBrush = ready ? Brushes.Transparent : Res("AlertBorder");
 
-            var values = Offsets(current.Gpu);
+            var values = IsAmd ? new object[0] : Offsets(current.Gpu);
             bool heterogeneous = values.Length > 0 && values.Any(value => !Object.Equals(Bridge.AsInt(value), Bridge.AsInt(values[0])));
             Visible("RecoveryPstatesButton", heterogeneous);
             if (heterogeneous)
@@ -950,7 +981,7 @@ namespace ClockCapDesktop
                 currentPstatesDetails = null;
             }
 
-            Ui<Button>("GpuRestore").Content = state == "original_already_present" ? "完成恢复" : "恢复原偏移";
+            Ui<Button>("GpuRestore").Content = state == "original_already_present" ? "完成恢复" : (IsAmd ? "恢复原上限" : "恢复原偏移");
             Visible("GpuRestore", ready);
             Ui<Button>("RecoveryRetry").Style = StyleRes(ready ? "SmallPillButton" : "SmallPrimaryButton");
         }
@@ -979,9 +1010,17 @@ namespace ClockCapDesktop
             return true;
         }
 
-        private bool GpuRequest(out int offset)
+        private bool GpuRequest(out int value)
         {
-            return ReadNumber("GpuTarget", out offset) && OffsetInRange(offset);
+            if (!ReadNumber("GpuTarget", out value)) return false;
+            return IsAmd ? AmdClockInRange(value) : OffsetInRange(value);
+        }
+
+        private bool AmdClockInRange(int clock)
+        {
+            Data range = AmdClock;
+            return range != null && clock > 0 && clock >= Bridge.Number(range, "minimum_mhz")
+                && clock <= Bridge.Number(range, "maximum_mhz");
         }
 
         private bool OffsetInRange(int offset)
@@ -1005,16 +1044,17 @@ namespace ClockCapDesktop
             var choice = Selection;
             bool sameGpu = choice != null && choice.Uuid == current.GpuUuid;
             bool verified = GpuVerified;
-            bool uniform = UniformReadable;
+            bool uniform = IsAmd ? AmdClock != null : UniformReadable;
             bool gpuInput = GpuRequest(out target);
-            Text("GpuPreview", !verified ? "当前显卡或驱动未验证写入" :
+            Text("GpuPreview", !verified ? "当前显卡或驱动不支持频率控制" :
                 !GpuCurveSafe ? GpuCurveIssue :
                 !administrator ? "需管理员权限写入" :
-                !uniform ? "P-state 偏移不一致或不可读" :
-                !gpuInput ? "输入驱动范围内的负整数" : "实际频率随负载变化");
+                !uniform ? (IsAmd ? "无法读取当前频率上限" : "P-state 偏移不一致或不可读") :
+                !gpuInput ? (IsAmd ? "输入驱动范围内的正整数 MHz" : "输入驱动范围内的负整数") :
+                (IsAmd ? "设置最大核心频率硬上限" : "实际频率随负载变化"));
             Enabled("RefreshButton", !busy);
             Enabled("GpuPicker", !busy && homeGpuUuid == null);
-            Enabled("GpuLookup", !busy && homeGpuUuid == null && Bridge.IsUuid(Ui<TextBox>("GpuUuid").Text.Trim()));
+            Enabled("GpuLookup", !busy && homeGpuUuid == null && Bridge.IsGpuId(Ui<TextBox>("GpuUuid").Text.Trim()));
             Enabled("CpuApply", !busy && administrator && current.Cpu != null && current.CpuError == null && !CpuPending && cpuInput);
             Enabled("CpuRestore", !busy && CpuPending && CpuReadyToRestore
                 && Bridge.IsRecord(Bridge.Text(CpuRecord, "clockcap_scheme")));
@@ -1029,19 +1069,30 @@ namespace ClockCapDesktop
 
         private bool GpuVerified
         {
-            get { return Bridge.Flag(Bridge.Object(current.Gpu, "observation"), "offset_write_verified"); }
+            get
+            {
+                return IsAmd
+                    ? Bridge.Flag(Bridge.Object(current.AmdGpu, "observation"), "can_write_clock")
+                    : Bridge.Flag(Bridge.Object(current.Gpu, "observation"), "offset_write_verified");
+            }
         }
 
         private bool GpuCurveSafe
         {
-            get { return gpuStatusCurrent && current.GpuCurve != null && !Bridge.Flag(current.GpuCurve, "conflict")
-                && Bridge.Text(current.GpuCurve, "error") == null; }
+            get
+            {
+                if (!gpuStatusCurrent) return false;
+                if (IsAmd) return AmdClock != null && Bridge.Flag(AmdClock, "is_at_factory");
+                return current.GpuCurve != null && !Bridge.Flag(current.GpuCurve, "conflict")
+                    && Bridge.Text(current.GpuCurve, "error") == null;
+            }
         }
 
         private string GpuCurveIssue
         {
             get
             {
+                if (IsAmd) return "检测到自定义调校或非出厂状态，显卡控制已禁用";
                 if (gpuStatusCurrent && Bridge.Flag(current.GpuCurve, "conflict"))
                 {
                     int? afterburner = Bridge.Number(current.GpuCurve, "afterburner_mhz");
@@ -1067,7 +1118,11 @@ namespace ClockCapDesktop
         private bool CpuReadable { get { return current.Cpu != null && current.CpuError == null; } }
         private bool GpuReadable
         {
-            get { return current.Gpu != null && current.GpuError == null && UniformReadable; }
+            get
+            {
+                if (IsAmd) return current.AmdGpu != null && current.AmdGpuError == null && AmdClock != null;
+                return current.Gpu != null && current.GpuError == null && UniformReadable;
+            }
         }
         private bool HomeGpuPending { get { return Pending != null || homeGpuUuid != null; } }
         private bool HomePending { get { return CpuPending || (HomeGpuPending && (GpuCurveSafe || ReadyToRestore)); } }
@@ -1093,11 +1148,26 @@ namespace ClockCapDesktop
             get
             {
                 if (!GpuCurveSafe) return null;
+                if (IsAmd) return Bridge.Number(AmdClock, "current_max_mhz");
                 int? curve = Bridge.Number(current.GpuCurve, "driver_mhz");
                 if (curve.HasValue) return curve;
                 int manual;
                 return homeGpuBaseUuid == current.GpuUuid && ReadNumber("HomeGpuBase", out manual)
                     && manual >= 100 && manual <= 4000 ? (int?)manual : null;
+            }
+        }
+
+        private int AmdTargetClock
+        {
+            get
+            {
+                int percent = Percent("HomeGpuPercent");
+                int? reference = GpuReference;
+                if (!reference.HasValue || reference.Value <= 0) return 0;
+                int raw = reference.Value * percent / 100;
+                int step = Bridge.Number(AmdClock, "step_mhz") ?? 1;
+                if (step > 1) raw = (raw / step) * step;
+                return raw;
             }
         }
 
@@ -1132,7 +1202,7 @@ namespace ClockCapDesktop
                     && (!HomeCpuSelected || (CpuReadable && reference >= 100 && reference <= 64000
                         && reference * percent / 100 >= 100))
                     && (!HomeGpuSelected || (choice != null && choice.Uuid == current.GpuUuid && GpuReadable
-                        && GpuVerified && OffsetInRange(-GpuReduction)));
+                        && GpuVerified && (IsAmd ? AmdClockInRange(AmdTargetClock) : OffsetInRange(-GpuReduction))));
             }
         }
 
@@ -1166,8 +1236,9 @@ namespace ClockCapDesktop
             // GPU 正常卡：纯百分比 + 人话档位（零参考频率框与专业术语）
             var gpuVal = Ui<TextBlock>("HomeGpuPercentText");
             bool gpuReady = GpuVerified && GpuReadable && GpuCurveSafe;
-            bool needsReference = gpuReady && !Bridge.Number(current.GpuCurve, "driver_mhz").HasValue;
-            bool gpuOutOfRange = gpuChosen && gpuReady && gpuPercent < 100 && reduction > 0 && !OffsetInRange(-reduction);
+            bool needsReference = !IsAmd && gpuReady && !Bridge.Number(current.GpuCurve, "driver_mhz").HasValue;
+            bool gpuOutOfRange = gpuChosen && gpuReady && gpuPercent < 100
+                && (IsAmd ? !AmdClockInRange(AmdTargetClock) : (reduction > 0 && !OffsetInRange(-reduction)));
             gpuVal.Text = gpuChosen && gpuReady ? gpuPercent + "%" : "不限制";
             gpuVal.FontSize = gpuChosen && gpuReady ? 36 : 24;
             gpuVal.Foreground = Res(gpuActive ? "Active" : gpuChosen && gpuReady ? "Ink" : "Muted");
@@ -1197,6 +1268,7 @@ namespace ClockCapDesktop
             {
                 gpuState.Text = !gpuReady ? "当前显卡状态不可用于调节"
                     : needsReference && !GpuReference.HasValue ? "曲线无平台，可填写参考频率（MHz）"
+                    : IsAmd ? (gpuChosen && gpuPercent < 100 ? "目标最大频率 " + MHz(AmdTargetClock) : "按出厂最大频率换算上限")
                     : gpuChosen && reduction > 0 ? "预计降低 " + MHz(reduction) : "按曲线平台换算频率";
                 gpuState.Foreground = Res("Muted");
             }
@@ -1314,8 +1386,17 @@ namespace ClockCapDesktop
                 if (adjustGpu)
                 {
                     int gpuPercent = Percent("HomeGpuPercent");
-                    operations.Add(GpuApplyOperation(gpuUuid, -GpuReduction));
-                    summary.Add("显卡 · 频率保留 " + gpuPercent + "% · 请求降低 " + MHz(GpuReduction));
+                    if (IsAmd)
+                    {
+                        int targetClock = AmdTargetClock;
+                        operations.Add(GpuApplyOperation(gpuUuid, targetClock));
+                        summary.Add("显卡 · 频率保留 " + gpuPercent + "% · 目标上限 " + MHz(targetClock));
+                    }
+                    else
+                    {
+                        operations.Add(GpuApplyOperation(gpuUuid, -GpuReduction));
+                        summary.Add("显卡 · 频率保留 " + gpuPercent + "% · 请求降低 " + MHz(GpuReduction));
+                    }
                 }
             }
             if (operations.Count == 0) return;
@@ -1375,6 +1456,14 @@ namespace ClockCapDesktop
 
         private static Operation GpuApplyOperation(string uuid, int target)
         {
+            if (Bridge.IsAmdId(uuid))
+            {
+                return new Operation("gpu amd apply " + uuid + " " + Bridge.Number(target),
+                    report => report.AmdGpuError == null && report.GpuUuid == uuid
+                        && Bridge.Number(Bridge.Object(Bridge.Object(report.AmdGpu, "observation"), "clock"), "current_max_mhz") == target
+                        && Bridge.Number(Bridge.Object(report.AmdGpu, "recovery"), "requested_mhz") == target
+                        ? "已确认显卡上限 " + MHz(target) : null);
+            }
             return new Operation("gpu offset apply " + uuid + " " + Bridge.Number(target),
                 report => report.GpuError == null && report.GpuUuid == uuid && Uniform(report.Gpu, target)
                     && Bridge.Number(Bridge.Object(report.Gpu, "recovery"), "requested_mhz") == target
@@ -1392,6 +1481,13 @@ namespace ClockCapDesktop
             GpuChoice choice = Selection; string record = RecordId; int? original = Bridge.Number(Pending, "original_mhz");
             if (choice == null || !Bridge.IsRecord(record) || !original.HasValue || !ReadyToRestore) return null;
             string uuid = choice.Uuid;
+            if (Bridge.IsAmdId(uuid))
+            {
+                return new Operation("gpu amd restore " + uuid + " --if-record " + record,
+                    report => report.AmdGpuError == null && report.GpuUuid == uuid
+                        && Bridge.Number(Bridge.Object(Bridge.Object(report.AmdGpu, "observation"), "clock"), "current_max_mhz") == original.Value
+                        && Bridge.Object(report.AmdGpu, "recovery") == null ? "已恢复显卡原设置" : null);
+            }
             return new Operation("gpu offset restore " + uuid + " --if-record " + record,
                 report => report.GpuError == null && report.GpuUuid == uuid && Uniform(report.Gpu, original.Value)
                     && Bridge.Object(report.Gpu, "recovery") == null ? "已恢复显卡原设置" : null);
@@ -1401,8 +1497,10 @@ namespace ClockCapDesktop
         {
             GpuChoice choice = Selection; Data recovery = Pending; string record = RecordId;
             if (busy || closing || choice == null || recovery == null || !Bridge.IsRecord(record)) return;
+            bool amd = Bridge.IsAmdId(choice.Uuid);
+            string currentText = amd ? MHz(Bridge.Number(AmdClock, "current_max_mhz")) : OffsetText(current.Gpu);
             string details = choice.Label + "\n原值 " + MHz(Bridge.Number(recovery, "original_mhz"))
-                + "\n上次应用 " + MHz(Bridge.Number(recovery, "requested_mhz")) + "\n当前 " + OffsetText(current.Gpu)
+                + "\n上次应用 " + MHz(Bridge.Number(recovery, "requested_mhz")) + "\n当前 " + currentText
                 + "\n\n结束后会清除这张显卡的恢复记录，保留显卡当前设置。";
             bool confirmed;
             busy = true;
@@ -1412,15 +1510,16 @@ namespace ClockCapDesktop
             }
             finally { busy = false; }
             if (!confirmed) return;
-            await Execute(new Operation("gpu offset dismiss " + choice.Uuid + " --confirm --if-record " + record,
-                report => report.Gpu != null && report.GpuUuid == choice.Uuid
-                    && Bridge.Object(report.Gpu, "recovery") == null ? "已结束恢复，保留当前偏移" : null));
+            string cmd = (amd ? "gpu amd dismiss " : "gpu offset dismiss ") + choice.Uuid + " --confirm --if-record " + record;
+            await Execute(new Operation(cmd,
+                report => (amd ? report.AmdGpu : report.Gpu) != null && report.GpuUuid == choice.Uuid
+                    && Bridge.Object(amd ? report.AmdGpu : report.Gpu, "recovery") == null ? "已结束恢复，保留当前设置" : null));
         }
 
         private void ReleaseHomeGpuIfClear()
         {
-            if (homeGpuUuid != null && current.GpuUuid == homeGpuUuid && current.Gpu != null
-                && current.GpuError == null && Pending == null) homeGpuUuid = null;
+            if (homeGpuUuid != null && current.GpuUuid == homeGpuUuid && ActiveGpuData != null
+                && ActiveGpuError == null && Pending == null) homeGpuUuid = null;
         }
 
         private Task Execute(Operation operation)

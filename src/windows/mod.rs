@@ -1,3 +1,4 @@
+pub(super) mod adlx;
 pub(super) mod cpu;
 pub(super) mod gpu_curve;
 pub(super) mod nvidia;

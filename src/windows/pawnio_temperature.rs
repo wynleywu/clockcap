@@ -116,11 +116,11 @@ impl PawnIo {
 
 pub(super) fn package_temperature() -> Option<i32> {
     let vendor = __cpuid(0);
-    if vendor.eax < 6
-        || (vendor.ebx, vendor.edx, vendor.ecx) != (0x756e6547, 0x49656e69, 0x6c65746e)
-        || (__cpuid(1).eax & 0x0fff_0ff0) != 0x000a_0650
-        || (__cpuid(6).eax & (1 << 6)) == 0
-    {
+    if !supports_intel_package_thermal(
+        vendor.eax,
+        (vendor.ebx, vendor.edx, vendor.ecx),
+        if vendor.eax >= 6 { __cpuid(6).eax } else { 0 },
+    ) {
         return None;
     }
     const CSIDL_LOCAL_APPDATA: i32 = 0x1c;
@@ -141,6 +141,11 @@ pub(super) fn package_temperature() -> Option<i32> {
         .get_or_init(PawnIo::discover)
         .as_ref()?
         .temperature(&bytes)
+}
+
+fn supports_intel_package_thermal(max_leaf: u32, vendor: (u32, u32, u32), leaf6_eax: u32) -> bool {
+    const GENUINE_INTEL: (u32, u32, u32) = (0x756e_6547, 0x4965_6e69, 0x6c65_746e);
+    max_leaf >= 6 && vendor == GENUINE_INTEL && (leaf6_eax & (1 << 6)) != 0
 }
 
 fn known_folder(id: i32) -> Option<PathBuf> {
@@ -206,5 +211,15 @@ mod tests {
     fn rejects_unapproved_module_bytes_even_with_the_expected_length() {
         assert!(!verified_module(&[0; INTEL_MSR_LEN]));
         assert!(!verified_module(&[]));
+    }
+
+    #[test]
+    fn accepts_any_intel_cpu_advertising_package_thermal_management() {
+        let intel = (0x756e_6547, 0x4965_6e69, 0x6c65_746e);
+        let amd = (0x6874_7541, 0x6974_6e65, 0x444d_4163);
+        assert!(supports_intel_package_thermal(0x16, intel, 1 << 6));
+        assert!(!supports_intel_package_thermal(5, intel, 1 << 6));
+        assert!(!supports_intel_package_thermal(0x16, intel, 0));
+        assert!(!supports_intel_package_thermal(0x16, amd, 1 << 6));
     }
 }

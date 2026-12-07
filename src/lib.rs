@@ -9,7 +9,13 @@ mod windows;
 pub mod cpu_policy;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub mod gpu_amd;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod gpu_offset;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use windows::adlx::AmdGpu;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use windows::gpu_curve::CurveStatus;
@@ -40,6 +46,8 @@ pub struct ProbeReport {
     pub cpu: Result<Cpu, String>,
     pub windows_display_adapters: Vec<String>,
     pub nvidia_gpus: Result<Vec<NvidiaGpu>, String>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub amd_gpus: Result<Vec<AmdGpu>, String>,
 }
 
 /// Samples the independent CPU and GPU sources without changing any settings.
@@ -49,10 +57,11 @@ pub fn probe() -> ProbeReport {
         cpu: windows::cpu::probe(),
         windows_display_adapters: windows::display_adapter_names(),
         nvidia_gpus: windows::nvidia::probe(),
+        amd_gpus: windows::adlx::probe(),
     }
 }
 
-/// Combined desktop snapshot: probe, CPU policy, and one GPU offset status.
+/// Combined desktop snapshot: probe, CPU policy, and one GPU status.
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[derive(Debug)]
 pub struct DashboardReport {
@@ -61,6 +70,7 @@ pub struct DashboardReport {
     pub gpu_uuid: Option<String>,
     pub gpu: Option<Result<gpu_offset::GpuStatus, String>>,
     pub gpu_curve: Option<CurveStatus>,
+    pub amd_gpu: Option<Result<gpu_amd::AmdGpuStatus, String>>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -70,27 +80,35 @@ pub fn dashboard(requested_gpu: Option<&str>) -> DashboardReport {
         cpu: windows::cpu::probe(),
         windows_display_adapters: windows::display_adapter_names(),
         nvidia_gpus: session.1,
+        amd_gpus: windows::adlx::probe(),
     };
     let cpu = cpu_policy::status();
     let gpu_uuid = requested_gpu
         .map(str::to_owned)
-        .or_else(|| first_nvidia_uuid(&probe));
-    let gpu = gpu_uuid.as_deref().map(|uuid| match &session.0 {
-        Ok(nvml) => gpu_offset::status_on(nvml, uuid),
-        Err(_) => gpu_offset::status(uuid),
-    });
-    let gpu_curve = gpu_uuid.as_deref().and_then(|uuid| {
-        let device = session.0.as_ref().ok()?.device(uuid).ok()?;
-        let driver = session.0.as_ref().ok()?.driver_version().ok()?;
-        let verified = gpu_offset::verified_pair(&device.name().ok()?, &driver);
-        Some(windows::gpu_curve::observe(&device, verified))
-    });
+        .or_else(|| first_nvidia_uuid(&probe))
+        .or_else(|| first_amd_id(&probe));
+    let is_amd = gpu_uuid.as_deref().is_some_and(gpu_amd::looks_like_amd_id);
+    let (gpu, gpu_curve, amd_gpu) = if is_amd {
+        let amd = gpu_uuid.as_deref().map(gpu_amd::status);
+        (None, None, amd)
+    } else {
+        let gpu = gpu_uuid.as_deref().map(|uuid| match &session.0 {
+            Ok(nvml) => gpu_offset::status_on(nvml, uuid),
+            Err(_) => gpu_offset::status(uuid),
+        });
+        let gpu_curve = gpu_uuid.as_deref().and_then(|uuid| {
+            let device = session.0.as_ref().ok()?.device(uuid).ok()?;
+            Some(windows::gpu_curve::observe(&device))
+        });
+        (gpu, gpu_curve, None)
+    };
     DashboardReport {
         probe,
         cpu,
         gpu_uuid,
         gpu,
         gpu_curve,
+        amd_gpu,
     }
 }
 
@@ -103,4 +121,15 @@ fn first_nvidia_uuid(probe: &ProbeReport) -> Option<String> {
         .iter()
         .map(|gpu| gpu.uuid.clone())
         .find(|uuid| gpu_offset::looks_like_uuid(uuid))
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn first_amd_id(probe: &ProbeReport) -> Option<String> {
+    probe
+        .amd_gpus
+        .as_ref()
+        .ok()?
+        .iter()
+        .map(|gpu| gpu.id.clone())
+        .find(|id| gpu_amd::looks_like_amd_id(id))
 }

@@ -32,6 +32,12 @@ struct ProcessorPowerInformation {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetActiveProcessorCount(group_number: u16) -> u32;
+    fn GetSystemFirmwareTable(
+        firmware_table_provider_signature: u32,
+        firmware_table_id: u32,
+        firmware_table_buffer: *mut c_void,
+        buffer_size: u32,
+    ) -> u32;
 }
 
 #[link(name = "powrprof")]
@@ -138,11 +144,75 @@ fn hottest_core(data: &[u8]) -> Option<i32> {
 }
 
 fn max_turbo_mhz(base_mhz: u32) -> Option<u32> {
-    if __cpuid(0).eax < 0x16 {
+    if __cpuid(0).eax >= 0x16 {
+        let max_mhz = __cpuid(0x16).ebx & 0xFFFF;
+        if let Some(valid) = valid_turbo_mhz(max_mhz, base_mhz) {
+            return Some(valid);
+        }
+    }
+    smbios_max_speed_mhz(base_mhz)
+}
+
+fn smbios_max_speed_mhz(base_mhz: u32) -> Option<u32> {
+    const RSMB: u32 = u32::from_be_bytes(*b"RSMB");
+    // SAFETY: Passing a null buffer and zero size queries the required SMBIOS table size.
+    let required = unsafe { GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0) };
+    if !(8..=4 * 1024 * 1024).contains(&required) {
         return None;
     }
-    let max_mhz = __cpuid(0x16).ebx & 0xFFFF;
-    valid_turbo_mhz(max_mhz, base_mhz)
+    let mut buffer = vec![0u8; required as usize];
+    // SAFETY: buffer has capacity equal to required bytes.
+    let written =
+        unsafe { GetSystemFirmwareTable(RSMB, 0, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if written < 8 || written as usize > buffer.len() {
+        return None;
+    }
+    parse_smbios_max_speed_mhz(&buffer[..written as usize], base_mhz)
+}
+
+fn parse_smbios_max_speed_mhz(raw: &[u8], base_mhz: u32) -> Option<u32> {
+    if raw.len() < 8 {
+        return None;
+    }
+    let table_len = u32::from_le_bytes(raw[4..8].try_into().ok()?) as usize;
+    let table = raw.get(8..8usize.checked_add(table_len)?)?;
+    let mut offset = 0usize;
+    let mut best: Option<u32> = None;
+    while offset + 4 <= table.len() {
+        let structure_type = table[offset];
+        let length = table[offset + 1] as usize;
+        if length < 4 || offset + length > table.len() {
+            break;
+        }
+        // SMBIOS Type 4 = Processor Information. Offset 0x14 (u16 LE) is Max Speed in MHz.
+        if structure_type == 4 && length >= 0x16 {
+            let populated = length < 0x19 || (table[offset + 0x18] & 0x40) != 0;
+            if populated {
+                let speed = u16::from_le_bytes([table[offset + 0x14], table[offset + 0x15]]) as u32;
+                if speed != u16::MAX as u32
+                    && let Some(valid) = valid_turbo_mhz(speed, base_mhz)
+                {
+                    best = Some(best.map_or(valid, |prev| prev.max(valid)));
+                }
+            }
+        }
+        if structure_type == 127 {
+            break;
+        }
+        let mut cursor = offset + length;
+        while cursor + 1 < table.len() {
+            if table[cursor] == 0 && table[cursor + 1] == 0 {
+                cursor += 2;
+                break;
+            }
+            cursor += 1;
+        }
+        if cursor <= offset + length {
+            break;
+        }
+        offset = cursor;
+    }
+    best
 }
 
 fn valid_turbo_mhz(candidate: u32, base_mhz: u32) -> Option<u32> {
@@ -205,5 +275,38 @@ mod tests {
         assert_eq!(hottest_core(&data[..VERSION]), None);
         write(&mut data, PACKAGE_COUNT, 129);
         assert_eq!(hottest_core(&data), None);
+    }
+
+    #[test]
+    fn parses_smbios_type4_max_speed_and_skips_unpopulated_sockets() {
+        let mut table = Vec::new();
+        // Type 0 dummy structure (len 4) + double NUL
+        table.extend_from_slice(&[0, 4, 0, 0, 0, 0]);
+        // Type 4 unpopulated socket (status bit 6 = 0), max speed = 6000 MHz
+        let mut unpopulated = [0u8; 0x1a];
+        unpopulated[0] = 4;
+        unpopulated[1] = 0x1a;
+        unpopulated[0x14..0x16].copy_from_slice(&6000u16.to_le_bytes());
+        unpopulated[0x18] = 0x00;
+        table.extend_from_slice(&unpopulated);
+        table.extend_from_slice(&[0, 0]);
+        // Type 4 populated socket (status bit 6 = 1), max speed = 5300 MHz
+        let mut populated = [0u8; 0x1a];
+        populated[0] = 4;
+        populated[1] = 0x1a;
+        populated[0x14..0x16].copy_from_slice(&5300u16.to_le_bytes());
+        populated[0x18] = 0x41;
+        table.extend_from_slice(&populated);
+        table.extend_from_slice(b"AMD Ryzen 7\0\0");
+        // Type 127 end-of-table
+        table.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
+
+        let mut raw = vec![0u8; 8];
+        raw[4..8].copy_from_slice(&(table.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&table);
+
+        assert_eq!(parse_smbios_max_speed_mhz(&raw, 3700), Some(5300));
+        assert_eq!(parse_smbios_max_speed_mhz(&raw, 5400), None);
+        assert_eq!(parse_smbios_max_speed_mhz(&raw[..4], 3700), None);
     }
 }

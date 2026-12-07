@@ -1,4 +1,4 @@
-//! Recoverable whole-GPU graphics clock offsets for verified GPU/driver pairs.
+//! Recoverable whole-GPU graphics clock offsets gated by runtime capability and curve checks.
 
 use std::path::{Path, PathBuf};
 
@@ -7,8 +7,6 @@ use crate::windows::nvml::{Device, Nvml, PSTATE_COUNT};
 use crate::windows::power::{Guid, WindowsPower};
 use crate::windows::recovery::{Journal, read_optional, recovery_path};
 
-const MODEL: &str = "NVIDIA GeForce RTX 3090";
-const DRIVER: &str = "610.88";
 const LEGACY_JOURNAL: &str = "gpu-offset-recovery.txt";
 const LOCK_NAME: &str = "gpu-offset.lock";
 
@@ -165,19 +163,8 @@ fn validate_uuid(uuid: &str) -> Result<(), String> {
     }
 }
 
-fn eligible_device<'a>(nvml: &'a Nvml, uuid: &str, driver: &str) -> Result<Device<'a>, String> {
-    let device = nvml.device(uuid)?;
-    let model = device.name()?;
-    if !verified_pair(&model, driver) {
-        return Err(format!(
-            "GPU offset control is not verified for {model}, driver {driver}"
-        ));
-    }
-    Ok(device)
-}
-
-pub(crate) fn verified_pair(model: &str, driver: &str) -> bool {
-    model == MODEL && driver == DRIVER
+fn offset_write_capable(can_write: bool, offsets: &Result<OffsetSnapshot, String>) -> bool {
+    can_write && offsets.as_ref().is_ok_and(|snapshot| snapshot.minimum < 0)
 }
 
 fn read_record(path: &Path) -> Result<Option<RecoveryRecord>, String> {
@@ -246,12 +233,13 @@ fn observe_on(nvml: &Nvml, uuid: &str) -> Result<GpuObservation, String> {
     let driver = nvml.driver_version()?;
     let device = nvml.device(uuid)?;
     let model = device.name()?;
-    let offset_write_verified = verified_pair(&model, &driver) && nvml.can_write_offsets();
+    let offsets = device.snapshot();
+    let offset_write_verified = offset_write_capable(nvml.can_write_offsets(), &offsets);
     Ok(GpuObservation {
         model,
         driver,
         offset_write_verified,
-        offsets: device.snapshot(),
+        offsets,
     })
 }
 
@@ -268,9 +256,6 @@ fn recovery_state(
     };
     if observation.driver != record.driver {
         return RecoveryState::DriverChanged;
-    }
-    if !verified_pair(&observation.model, &observation.driver) {
-        return RecoveryState::DeviceNotVerified;
     }
     match &observation.offsets {
         Ok(current) => {
@@ -313,7 +298,7 @@ pub fn apply(uuid: &str, requested: i32) -> Result<GpuApplied, String> {
     }
     let nvml = Nvml::open()?;
     let driver = nvml.driver_version()?;
-    let mut device = eligible_device(&nvml, uuid, &driver)?;
+    let mut device = nvml.device(uuid)?;
     if !nvml.can_write_offsets() {
         return Err("NVML does not export nvmlDeviceSetClockOffsets".into());
     }
@@ -397,7 +382,7 @@ fn restore_matching(uuid: &str, expected_id: Option<&str>) -> Result<GpuRestore,
     if driver != record.driver {
         return Err("The NVIDIA driver changed; the GPU offset recovery record was kept".into());
     }
-    let mut device = eligible_device(&nvml, uuid, &driver)?;
+    let mut device = nvml.device(uuid)?;
     restore_offset(&mut device, &journal, record.original, record.requested)
 }
 
@@ -506,6 +491,8 @@ mod tests {
     use crate::cpu_policy::PowerBackend;
     use crate::windows::power::WindowsPower;
 
+    const MODEL: &str = "NVIDIA GeForce RTX 3090";
+    const DRIVER: &str = "610.88";
     const UUID: &str = "GPU-00000000-0000-0000-0000-000000000001";
 
     struct MockGpu {
@@ -808,6 +795,39 @@ mod tests {
         assert!(gpu.writes.is_empty());
         assert!(read_record(&journal.path).unwrap().is_none());
         cleanup(journal);
+    }
+
+    #[test]
+    fn runtime_capability_probe_accepts_other_nvidia_models_with_negative_range() {
+        let valid = MockGpu::new(0).snapshot();
+        assert!(offset_write_capable(true, &valid));
+        assert!(!offset_write_capable(false, &valid));
+
+        let non_negative = Ok(OffsetSnapshot {
+            values: [0; PSTATE_COUNT],
+            minimum: 0,
+            maximum: 500,
+        });
+        assert!(!offset_write_capable(true, &non_negative));
+        assert!(!offset_write_capable(true, &Err("readback failed".into())));
+
+        let saved = RecoveryRecord {
+            id: None,
+            uuid: UUID.into(),
+            driver: "572.83".into(),
+            original: 0,
+            requested: -150,
+        };
+        let observation = GpuObservation {
+            model: "NVIDIA GeForce RTX 4080".into(),
+            driver: "572.83".into(),
+            offset_write_verified: true,
+            offsets: MockGpu::new(-150).snapshot(),
+        };
+        assert_eq!(
+            recovery_state(UUID, &saved, Some(&observation)),
+            RecoveryState::ReadyToRestore
+        );
     }
 
     #[test]
